@@ -1564,8 +1564,12 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # evidence: each requirement failing or not measured on its own, an
     # absent fact never passing, the principal check voiding the run, and
     # the sandbox-principal answer derived only from its exact subject, 44
-    # collected, floor at band(44) = 40.
-    "tests/test_governed_run_acceptance.py": 40,
+    # collected, floor at band(44) = 40. Raised 40 -> 44 when a tool
+    # principal had to be one the contract names and the observer
+    # recorded -- 4 new collected (48 total): an empty observer record
+    # under each backend, a tool principal outside the contract, and one
+    # the observer did not record. Floor at band(48) = 44.
+    "tests/test_governed_run_acceptance.py": 44,
 }
 
 # Raised again, from 1120, when round-3 remediation took the suite to 1255 and
@@ -2753,12 +2757,20 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # floor is untouched, and no provider row, confinement row or gate profile
 # moved.
 #
+# The principal check's repair moves that module 44 -> 48, floor band(44)
+# = 40 -> band(48) = 44, re-measured from a fresh collection: 7404
+# collect across 155 modules; the module-floor sum rises by 4 to 6739
+# and the aggregate follows to 6747, keeping the same 8 above it;
+# band(n) 6660 -> 6664, and the room below what collects and the slack
+# the bands grant stay 657 and 665, the module still 4 above its band.
+# NO SKIP IS ADDED.
+#
 # (rows below):
 #
-#     collected across tests/     7400   (155 modules)
-#     sum of the module floors    6735
-#     band(7400) = ceil(0.9*n)    6660
-#     MINIMUM_COLLECTED           6743
+#     collected across tests/     7404   (155 modules)
+#     sum of the module floors    6739
+#     band(7404) = ceil(0.9*n)    6664
+#     MINIMUM_COLLECTED           6747
 #     above the module sum          8
 #     below what collects         657
 #
@@ -3251,7 +3263,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 6743
+MINIMUM_COLLECTED = 6747
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the

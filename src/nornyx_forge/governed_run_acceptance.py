@@ -8,8 +8,10 @@ a fact that is absent is NOT_MEASURED, never PASS.
 THE REQUIREMENTS, in order:
   gate_identity       the gate classified the logon and the initial process,
                       and both ran under the same token;
-  principals          only the contract's principals ran, and the tool
-                      command ran under the bound sandbox principal;
+  principals          the observer recorded principals, all of them the
+                      contract's, and the tool command ran under the bound
+                      sandbox principal, which the contract names and the
+                      observer recorded;
   provider_session    the provider reported a session and completed its turn;
   workspace_result    the named file in the released workspace has the
                       expected content;
@@ -26,7 +28,8 @@ THE REQUIREMENTS, in order:
 
 THE OUTCOMES. PASS needs every requirement PASS. VOID is the principal
 check's outcome: a process under a principal the contract does not name
-voids the run, and so does a tool command whose principal was not observed,
+voids the run, and so do an empty observer record and a tool command whose
+principal was not observed,
 because the check requires positive identity evidence, not the absence of
 surprises. FAIL is any other requirement that is not PASS. REFUSED is a run
 whose gate refused before a cycle opened; nothing else is judged.
@@ -151,8 +154,8 @@ def _all(*facts: bool | None) -> Verdict:
 
 def _principals(ev: RunEvidence) -> tuple[Verdict, bool, str]:
     """The principal check, and whether its result voids the run."""
-    if ev.observed_principals is None:
-        return Verdict.NOT_MEASURED, True, "the observer recorded nothing"
+    if not ev.observed_principals:
+        return Verdict.NOT_MEASURED, True, "the observer recorded no principal"
     stray = sorted(ev.observed_principals - ev.contract_principals)
     if stray:
         return Verdict.FAIL, True, "principals outside the contract: " + ", ".join(stray)
@@ -162,8 +165,19 @@ def _principals(ev: RunEvidence) -> tuple[Verdict, bool, str]:
         return Verdict.PASS, False, "no inner sandbox selected"
     if ev.tool_command_principal is None or ev.bound_sandbox_principal is None:
         return Verdict.NOT_MEASURED, True, "the tool command's principal was not observed"
+    # Every principal named here must be one the contract names and the
+    # observer saw: two fields that agree with each other are not positive
+    # evidence when neither is in the contract or in the observer's record.
+    if ev.bound_sandbox_principal not in ev.contract_principals:
+        return Verdict.FAIL, True, "the bound sandbox principal is not one the contract names"
     if ev.tool_command_principal != ev.bound_sandbox_principal:
         return Verdict.FAIL, True, "the tool command ran under another principal"
+    if ev.tool_command_principal not in ev.observed_principals:
+        return (
+            Verdict.NOT_MEASURED,
+            True,
+            "the observer's record does not hold the tool command's principal",
+        )
     return Verdict.PASS, False, ""
 
 

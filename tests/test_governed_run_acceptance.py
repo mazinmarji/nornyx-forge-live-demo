@@ -2,7 +2,8 @@
 
 Held here: a complete passing record passes; each requirement fails or is not
 measured on its own; an absent fact is never PASS; the principal check voids
-the run, including a tool command whose principal was not observed; shared
+the run, including an empty observer record, a tool command whose principal
+was not observed, and a tool principal the contract does not name; shared
 machine state counts in protected_state; credential_release needs
 derived-credential revocation; crossings needs every allowed crossing
 instrumented and nothing else observed; and the sandbox-principal answer is
@@ -145,6 +146,27 @@ def test_a_tool_command_under_another_principal_voids_the_run():
 
 def test_no_observer_record_voids_the_run():
     assert evaluate(passing(observed_principals=None)).outcome is Outcome.VOID
+
+
+@pytest.mark.parametrize("backend", [Backend.CODEX_ELEVATED, Backend.GATE_PRINCIPAL_ONLY])
+def test_an_empty_observer_record_voids_the_run(backend):
+    result = evaluate(
+        passing(contract_principals=frozenset(), observed_principals=frozenset(), backend=backend)
+    )
+    assert result.requirements["principals"] is Verdict.NOT_MEASURED
+    assert result.outcome is Outcome.VOID
+
+
+def test_a_tool_principal_outside_the_contract_voids_the_run_even_when_unobserved():
+    result = evaluate(passing(tool_command_principal="other", bound_sandbox_principal="other"))
+    assert result.requirements["principals"] is Verdict.FAIL
+    assert result.outcome is Outcome.VOID
+
+
+def test_a_tool_principal_the_observer_did_not_record_voids_the_run():
+    result = evaluate(passing(observed_principals=frozenset({RUNNER})))
+    assert result.requirements["principals"] is Verdict.NOT_MEASURED
+    assert result.outcome is Outcome.VOID
 
 
 def test_gate_principal_only_needs_no_sandbox_principal():
