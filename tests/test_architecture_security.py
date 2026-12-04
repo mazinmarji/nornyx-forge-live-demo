@@ -428,6 +428,54 @@ def test_every_mapping_is_checked_once_with_keys_compared_as_the_loader_builds_t
     assert "states the key 'r' more than once" in repeats[4], repeats
 
 
+
+def test_merged_keys_are_read_as_written_not_as_the_library_flattens_them(
+        tmp_path: Path):
+    """A repeat inside a merge source, and a key the loader drops, are refused.
+
+    PyYAML 6.0.4 keeps a merged pair only if its key is not the same string
+    object as an earlier merged key's, and every one-character key is the
+    same object. Measured: under 6.0.4, a mapping merged into another and
+    whose own two merges both supply `s` flattens to one `s`, and the gate
+    read only what was flattened, so the repeat passed unreported. Under the
+    same rule `"1"` merged before `1` loads without the integer key, a
+    statement the file shows that the document does not hold. Whether the
+    installed library drops it is measured here, not assumed: the gate must
+    refuse it exactly when `yaml.safe_load` drops it.
+    """
+    planted = (
+        "x_nested: {<<: &inner {<<: [{s: 1}, {s: 2}]}}\n"
+        "x_again: *inner\n"
+        'x_kinds: {<<: [{"1": a}, {1: b}]}\n'
+    )
+    workspace = _forge_tree(tmp_path)
+    contract = workspace / CONTRACT
+    contract.write_text(contract.read_text(encoding="utf-8") + planted, encoding="utf-8")
+    code, violations = _gate(workspace)
+    repeats = [v for v in violations if "more than once in one mapping" in v]
+    dropped = [v for v in violations if "drops it from the document" in v]
+    assert code == 2
+    assert len(repeats) == 1, violations
+    assert "states the key 's' more than once" in repeats[0], repeats
+    library_drops = 1 not in yaml.safe_load(planted)["x_kinds"]
+    assert len(dropped) == int(library_drops), violations
+    if library_drops:
+        assert "states the key 1 at line" in dropped[0], dropped
+        # Load-bearing: with the deciding line emptied in a copy, the same
+        # dropped key passes the gate with no violation at all.
+        fresh = _forge_tree(tmp_path / "neutralized")
+        checker = fresh / "scripts/check_architecture.py"
+        source = checker.read_text(encoding="utf-8")
+        refusal = "                if key not in mapping:\n"
+        assert source.count(refusal) == 1, "the dropped-key refusal moved"
+        checker.write_text(source.replace(refusal, "                if False:\n"), encoding="utf-8")
+        kept = fresh / CONTRACT
+        kept.write_text(
+            kept.read_text(encoding="utf-8") + 'x_kinds: {<<: [{"1": a}, {1: b}]}\n',
+            encoding="utf-8",
+        )
+        assert _gate(fresh) == (0, [])
+
 def test_a_merge_inside_ordered_pairs_is_refused_as_the_loader_refuses_it(
         tmp_path: Path):
     """Construction is left to the loader, so what it refuses is still refused.
@@ -1159,7 +1207,7 @@ def test_a_declared_module_is_read_whatever_the_case_of_its_suffix(
 #: The deciding line of each refusal, and the same line deciding nothing.
 _REFUSALS = {
     "    for value, count in repeated.items():\n": "    for value, count in ():\n",
-    "                if key in keys:\n": "                if False:\n",
+    "        elif key in stated:\n": "        elif False:\n",
 }
 
 

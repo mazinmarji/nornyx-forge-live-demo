@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-11-19T20:31:20Z",
-  "governed_input_digest": "sha256:cb3f5d5162cb2ef935e69a7314cce72efe7d2a724a0a5e6b19f459e99963e62a",
+  "generated_at": "2026-12-04T18:31:18Z",
+  "governed_input_digest": "sha256:7f84b2f9202901792826bce881e04623fa621c9a5713cd24b0f0fa509b8483a4",
   "producer": "scripts/check_architecture.py",
   "report": {
     "checks": [
@@ -43,6 +43,7 @@
       "nornyx_forge.gate_release_model",
       "nornyx_forge.gates",
       "nornyx_forge.governance_rendering",
+      "nornyx_forge.governed_run_acceptance",
       "nornyx_forge.governed_subject",
       "nornyx_forge.greenfield_verifier",
       "nornyx_forge.journey_receipt",
@@ -94,6 +95,7 @@
       "module.gate_runner",
       "module.governance",
       "module.governance_rendering",
+      "module.governed_run_acceptance",
       "module.governed_subject",
       "module.greenfield_verifier",
       "module.journey_receipt",
@@ -132,5 +134,5 @@
     "violations": []
   },
   "schema": "nornyx.forge.architecture_report.v1",
-  "subject_revision": "git:0bf9f37f9521c60ea9d02459c172f8538ad2f660"
+  "subject_revision": "git:6b6dc0cf122edb57b5f41ad8859c95766a956d94"
 }
