@@ -1451,7 +1451,11 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # new collected (86 total): sixteen file spellings judged as their
     # lower-case spelling is, two files one letter case apart, and a declared
     # adapter read in either case of its suffix. Floor at band(86) = 78.
-    "tests/test_architecture_security.py": 78,
+    # Raised 78 -> 79 when merged contract keys are read as written -- 1
+    # new collected (87 total): a repeat inside an aliased nested merge
+    # source, and a key the YAML library drops, refused exactly when it
+    # drops it. Floor at band(87) = 79.
+    "tests/test_architecture_security.py": 79,
     "tests/test_authority_config.py": 12,
     "tests/test_brd_evidence_shape.py": 9,
     "tests/test_capability_binding.py": 9,
@@ -2765,12 +2769,20 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # the bands grant stay 657 and 665, the module still 4 above its band.
 # NO SKIP IS ADDED.
 #
+# Reading merged contract keys as written moves tests/test_architecture_
+# security.py 86 -> 87, floor band(86) = 78 -> band(87) = 79, re-measured
+# from a fresh collection: 7405 collect across 155 modules; the
+# module-floor sum rises by 1 to 6740 and the aggregate follows to 6748,
+# keeping the same 8 above it; band(n) 6664 -> 6665, and the room below
+# what collects and the slack the bands grant stay 657 and 665, the
+# module still 8 above its band. NO SKIP IS ADDED.
+#
 # (rows below):
 #
-#     collected across tests/     7404   (155 modules)
-#     sum of the module floors    6739
-#     band(7404) = ceil(0.9*n)    6664
-#     MINIMUM_COLLECTED           6747
+#     collected across tests/     7405   (155 modules)
+#     sum of the module floors    6740
+#     band(7405) = ceil(0.9*n)    6665
+#     MINIMUM_COLLECTED           6748
 #     above the module sum          8
 #     below what collects         657
 #
@@ -3263,7 +3275,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 6747
+MINIMUM_COLLECTED = 6748
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the

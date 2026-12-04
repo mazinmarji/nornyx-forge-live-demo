@@ -2,72 +2,72 @@
   "entries": {
     "architecture_approval_record": {
       "artifact": "evidence/architecture_approval_record.json",
-      "content_hash": "sha256:cfb1950afa35da4e2ccea5a637dbd84056f1f793020039627abcec825cddc74e",
-      "expires_at": "2027-12-04T18:31:12Z",
-      "generated_at": "2026-12-04T18:31:12Z",
+      "content_hash": "sha256:fe08d8c17590960dd22a529ecc34f6b8570f331ec68d5d7218b94f97396ba4d5",
+      "expires_at": "2027-12-04T18:31:18Z",
+      "generated_at": "2026-12-04T18:31:18Z",
       "status": "observed",
-      "subject_revision": "git:dee51f42a99f6c25cb2947ea1b114d7ed95c8db4"
+      "subject_revision": "git:6b6dc0cf122edb57b5f41ad8859c95766a956d94"
     },
     "architecture_change_record": {
       "artifact": "evidence/architecture_change_record.json",
-      "content_hash": "sha256:fd7584dfe17f0a77d82f4df76d9e0aab3011374a9c269ff71e0bce958b419418",
-      "expires_at": "2027-12-04T18:31:12Z",
-      "generated_at": "2026-12-04T18:31:12Z",
+      "content_hash": "sha256:440f8dc25f5ade2c37a365ef8f457159e8d834f44a7b7031b558e45e892f0430",
+      "expires_at": "2027-12-04T18:31:18Z",
+      "generated_at": "2026-12-04T18:31:18Z",
       "status": "pass",
-      "subject_revision": "git:dee51f42a99f6c25cb2947ea1b114d7ed95c8db4"
+      "subject_revision": "git:6b6dc0cf122edb57b5f41ad8859c95766a956d94"
     },
     "architecture_conformance_report": {
       "artifact": "evidence/architecture_conformance_report.json",
-      "content_hash": "sha256:d02c4b6ad1f6edb837b0c74ea43d8dd49e810d1c19a96779f943f0247eac7349",
-      "expires_at": "2027-12-04T18:31:12Z",
-      "generated_at": "2026-12-04T18:31:12Z",
+      "content_hash": "sha256:648bc8f73f3d87e7c4d3f252e796c020897ab487fedbf8572fb5469ea99f341e",
+      "expires_at": "2027-12-04T18:31:18Z",
+      "generated_at": "2026-12-04T18:31:18Z",
       "status": "pass",
-      "subject_revision": "git:dee51f42a99f6c25cb2947ea1b114d7ed95c8db4"
+      "subject_revision": "git:6b6dc0cf122edb57b5f41ad8859c95766a956d94"
     },
     "architecture_evidence_manifest": {
       "artifact": "evidence/architecture_evidence_manifest.json",
-      "content_hash": "sha256:8fe3fbb7cf657ca33042374c82fec537a3a9ef8fa11be9ee9fb3bbef326b176a",
-      "expires_at": "2027-12-04T18:31:12Z",
-      "generated_at": "2026-12-04T18:31:12Z",
+      "content_hash": "sha256:1e83e076ab11031b12baac61b4e9f19e2d4112a5e9bedc9f9106b375b366562f",
+      "expires_at": "2027-12-04T18:31:18Z",
+      "generated_at": "2026-12-04T18:31:18Z",
       "status": "pass",
-      "subject_revision": "git:dee51f42a99f6c25cb2947ea1b114d7ed95c8db4"
+      "subject_revision": "git:6b6dc0cf122edb57b5f41ad8859c95766a956d94"
     },
     "architecture_exception_review": {
       "artifact": "evidence/architecture_exception_review.json",
-      "content_hash": "sha256:94996673e4d61d37fd2499792c4ce710dba656d2e5ca7b8463482f236bdf0825",
-      "expires_at": "2027-12-04T18:31:12Z",
-      "generated_at": "2026-12-04T18:31:12Z",
+      "content_hash": "sha256:8c57a32af966f6340a4112586dd65b780cb060f989ab56736fca6346ebfe3a9b",
+      "expires_at": "2027-12-04T18:31:18Z",
+      "generated_at": "2026-12-04T18:31:18Z",
       "status": "pass",
-      "subject_revision": "git:dee51f42a99f6c25cb2947ea1b114d7ed95c8db4"
+      "subject_revision": "git:6b6dc0cf122edb57b5f41ad8859c95766a956d94"
     },
     "architecture_independent_review": {
       "artifact": "evidence/architecture_independent_review.json",
-      "content_hash": "sha256:3d60f2c79de8dcda88b2a22b62028f9860296671639d296f4b17c0c924066eee",
-      "expires_at": "2027-12-04T18:31:12Z",
-      "generated_at": "2026-12-04T18:31:12Z",
+      "content_hash": "sha256:7acecd09893770dfbb803fd36154ecc827c75bce23d95b5d2ee473efd4780cd0",
+      "expires_at": "2027-12-04T18:31:18Z",
+      "generated_at": "2026-12-04T18:31:18Z",
       "status": "observed",
-      "subject_revision": "git:dee51f42a99f6c25cb2947ea1b114d7ed95c8db4"
+      "subject_revision": "git:6b6dc0cf122edb57b5f41ad8859c95766a956d94"
     },
     "runtime_evidence_manifest": {
       "artifact": "evidence/runtime_evidence_manifest.json",
-      "content_hash": "sha256:f2dc8d1c6fe70a0acbc23b0fbae52fa55cd909379a408caf0d87e0fd2f8fa4b2",
-      "expires_at": "2027-12-04T18:31:12Z",
-      "generated_at": "2026-12-04T18:31:12Z",
+      "content_hash": "sha256:4fcbb2373daa06cbc10b27847c34c11acaeff7a88058f73127a9f3d95d970fcb",
+      "expires_at": "2027-12-04T18:31:18Z",
+      "generated_at": "2026-12-04T18:31:18Z",
       "status": "pass",
-      "subject_revision": "git:dee51f42a99f6c25cb2947ea1b114d7ed95c8db4"
+      "subject_revision": "git:6b6dc0cf122edb57b5f41ad8859c95766a956d94"
     },
     "runtime_network_contract_review": {
       "artifact": "evidence/runtime_network_contract_review.json",
-      "content_hash": "sha256:1586693d03bb0d0d49978a92ce2e0a4ec2f89d530e239d34dd68d57501496075",
-      "expires_at": "2027-12-04T18:31:12Z",
-      "generated_at": "2026-12-04T18:31:12Z",
+      "content_hash": "sha256:b5d24f0d5e0ef5a9a6fbb5e7b06cda4283e8c6d163e1553ab5f5981105616a02",
+      "expires_at": "2027-12-04T18:31:18Z",
+      "generated_at": "2026-12-04T18:31:18Z",
       "status": "pass",
-      "subject_revision": "git:dee51f42a99f6c25cb2947ea1b114d7ed95c8db4"
+      "subject_revision": "git:6b6dc0cf122edb57b5f41ad8859c95766a956d94"
     }
   },
-  "expires_at": "2027-12-04T18:31:12Z",
-  "generated_at": "2026-12-04T18:31:12Z",
-  "governed_input_digest": "sha256:08187175a6ee86a25276a39b445ee4a17a9c6d0f6ba327d2ff4259a955ee1113",
+  "expires_at": "2027-12-04T18:31:18Z",
+  "generated_at": "2026-12-04T18:31:18Z",
+  "governed_input_digest": "sha256:7f84b2f9202901792826bce881e04623fa621c9a5713cd24b0f0fa509b8483a4",
   "schema": "nornyx.forge.evidence_index.v1",
-  "subject_revision": "git:dee51f42a99f6c25cb2947ea1b114d7ed95c8db4"
+  "subject_revision": "git:6b6dc0cf122edb57b5f41ad8859c95766a956d94"
 }

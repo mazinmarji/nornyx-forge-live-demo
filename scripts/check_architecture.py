@@ -416,6 +416,10 @@ def _short_text(value) -> str:
     return text if len(text) <= 80 else text[:77] + "..."
 
 
+#: A key the library dropped and that cannot be built.
+_UNBUILT = object()
+
+
 class _ContractLoader(yaml.SafeLoader):
     """`yaml.SafeLoader`, noting every key a mapping states twice.
 
@@ -429,42 +433,122 @@ class _ContractLoader(yaml.SafeLoader):
     PARSE_ERROR. `_declared_once` below cannot see this: the repeat is gone
     before any declaration reaches it.
 
-    THE LOADER'S OWN CONSTRUCTION, OBSERVED, NOT A COPY OF IT. This method
-    lets SafeConstructor build the mapping first, merges (`<<`), merge lists,
-    aliases and cycles included, and only then reads the keys the library
-    flattened and built, from its own cache. Earlier versions re-derived that
-    resolution in this file, and an in-session review found each wrong in a
-    shape the library gets right: flattening the one-pair mappings of an
-    `!!omap` that SafeLoader never flattens, recursing without end on a
-    mapping that merges itself, and building every key before the first
-    value, so that a document with two construction errors raised the later
-    one. Nothing here builds, changes or reorders anything, so the document
-    is the one `yaml.safe_load` returns, and so is every error it raises.
+    THE LOADER BUILDS; THIS CLASS RECORDS WHAT WAS WRITTEN. SafeConstructor
+    builds every mapping, merges (`<<`), merge lists, aliases and cycles
+    included, and nothing here changes or reorders what it builds, so the
+    document is the one `yaml.safe_load` returns, and so is every error it
+    raises. Earlier versions re-derived that construction in this file, and
+    an in-session review found each wrong in a shape the library gets right:
+    flattening the one-pair mappings of an `!!omap` that SafeLoader never
+    flattens, recursing without end on a mapping that merges itself, and
+    building every key before the first value, so that a document with two
+    construction errors raised the later one.
+
+    WHAT WAS WRITTEN IS RECORDED BEFORE THE LIBRARY FLATTENS IT. This class
+    once read the keys from the library's flattened mapping, which held a key
+    that two merges supply twice. PyYAML 6.0.4 flattens differently: it
+    keeps a merged pair only if its key is not the very same string object
+    as an earlier merged key's, and every one-character key is the same
+    object. Measured on this tree: under 6.0.4, `{<<: [{r: 1}, {r: 2}]}`
+    flattens to one `r`, and the repeat passed this gate unreported, while
+    6.0.3 refused it. The same rule drops a key that is not a repeat at all:
+    `{<<: [{"1": a}, {1: b}]}` loads under 6.0.4 without the integer key 1.
+    So each mapping's merge sources and its own keys are recorded as written,
+    before flattening, and the keys each mapping states are worked out from
+    that record once per mapping, merged keys first, in the order listed,
+    then the mapping's own. The record holds nodes, not copies, so a chain of
+    mappings that each merge the last twice stays as small as the file.
 
     A key a merge supplies and the mapping also states, or that two merges
-    both supply, is a repeat here because the flattened mapping holds it
-    twice; `nornyx check` refuses the first as PARSE_ERROR, measured. Keys
-    compare as YAML constructs them, so `1` and `0x1` are one key, as they
-    are to the loader. A repeat is reported once at the place it is
-    written, however many merges copy it.
+    both supply, is a repeat; `nornyx check` refuses the first as
+    PARSE_ERROR, measured. Keys compare as YAML constructs them, so `1` and
+    `0x1` are one key, as they are to the loader. A repeat is reported once,
+    at the place it is written, however many merges copy it. A key the file
+    states that the built mapping does not hold is refused as dropped: the
+    gate would check a document without a statement the file shows. A key
+    the library dropped is built here, after the library has built the
+    mapping; if it cannot be built, it is refused as dropped too.
     """
 
     def __init__(self, stream) -> None:
         super().__init__(stream)
         self.repeats: set = set()
+        self.dropped: set = set()
+        # Each mapping node's merge sources and own key nodes, as written.
+        self._written: dict = {}
+        # Each mapping node's stated keys: built key -> the key node that
+        # first stated it.
+        self._stated: dict = {}
+
+    def flatten_mapping(self, node):
+        if node not in self._written:
+            sources: list = []
+            own: list = []
+            for key_node, value_node in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    if isinstance(value_node, yaml.MappingNode):
+                        sources.append(value_node)
+                    elif isinstance(value_node, yaml.SequenceNode):
+                        # The library refuses an entry that is not a mapping.
+                        sources.extend(value_node.value)
+                else:
+                    own.append(key_node)
+            self._written[node] = (sources, own)
+        super().flatten_mapping(node)
+
+    def _mark(self, key_node) -> tuple:
+        mark = key_node.start_mark
+        return mark.line + 1, mark.column + 1
+
+    def _built_key(self, key_node):
+        """The key as the library built it, or built now if the library
+        dropped it; `_UNBUILT` when it cannot be built."""
+        if key_node in self.constructed_objects:
+            return self.constructed_objects[key_node]
+        try:
+            key = self.construct_object(key_node, deep=True)
+            hash(key)
+        except Exception:  # noqa: BLE001 - any failure to build a dropped key refuses it
+            self.recursive_objects.pop(key_node, None)
+            return _UNBUILT
+        return key
+
+    def _state(self, stated: dict, key, key_node) -> None:
+        if key is _UNBUILT:
+            self.dropped.add(self._mark(key_node) + (_SHORT.repr(key_node.value),))
+        elif key in stated:
+            self.repeats.add(self._mark(key_node) + (_SHORT.repr(key),))
+        else:
+            stated[key] = key_node
+
+    def _stated_keys(self, node):
+        """The keys `node` states, merged ones included; None while they are
+        still being worked out, which only a merge cycle can observe."""
+        if node in self._stated:
+            return self._stated[node]
+        self._stated[node] = None
+        sources, own = self._written.get(node, ((), [k for k, _v in node.value]))
+        stated: dict = {}
+        for source in sources:
+            inner = self._stated_keys(source)
+            if inner is None:
+                # A merge cycle: the source reads as the keys it states itself.
+                for key_node in self._written.get(source, ((), []))[1]:
+                    self._state(stated, self._built_key(key_node), key_node)
+            else:
+                for key, key_node in inner.items():
+                    self._state(stated, key, key_node)
+        for key_node in own:
+            self._state(stated, self._built_key(key_node), key_node)
+        self._stated[node] = stated
+        return stated
 
     def construct_mapping(self, node, deep=False):
         mapping = super().construct_mapping(node, deep=deep)
         if isinstance(node, yaml.MappingNode):
-            # The base method has flattened the node and built every key, so
-            # each lookup below returns the object it built and raises nothing.
-            keys: set = set()
-            for key_node, _value_node in node.value:
-                key = self.constructed_objects[key_node]
-                if key in keys:
-                    mark = key_node.start_mark
-                    self.repeats.add((mark.line + 1, mark.column + 1, _SHORT.repr(key)))
-                keys.add(key)
+            for key, key_node in (self._stated_keys(node) or {}).items():
+                if key not in mapping:
+                    self.dropped.add(self._mark(key_node) + (_SHORT.repr(key),))
         return mapping
 
 
@@ -481,6 +565,13 @@ def _load_contract(text: str):
             f"in one mapping (again at line {line}, column {column}); YAML "
             "keeps one of the statements and drops the other without a word, "
             "so the gate would check one while the file shows both"
+        )
+    for line, column, key in sorted(loader.dropped):
+        violations.append(
+            f"the architecture contract states the key {key} at line {line}, "
+            f"column {column}, and the YAML loader drops it from the document "
+            "without a word, so the gate would check a document without a "
+            "statement the file shows"
         )
     return document
 
