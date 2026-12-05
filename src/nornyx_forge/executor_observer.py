@@ -68,7 +68,8 @@ HOW EACH FACT IS READ:
               is that of each account that opens an image. The system
               directory is the one this process's own system calls report;
   API sets    for each API set a module of the closure imports, whether this
-              host's loader implements it, as IsApiSetImplemented answers.
+              host's loader implements it, as IsApiSetImplemented answers
+              for the set's contract name (its import name without ".dll").
               A host without that query leaves every API set unobserved.
 
 THE LOGON SIDS. Authz computes a SID's groups from the account database and
@@ -749,8 +750,11 @@ class WindowsHost:
         w = self._w
         if w.apiquery is None:
             raise OSError("this host's loader does not say which API sets it implements")
+        # The query takes the contract's name, which an import table spells
+        # with ".dll": some builds answer False for that spelling.
+        contract = name[:-4] if name.lower().endswith(".dll") else name
         try:
-            encoded = name.encode("ascii")
+            encoded = contract.encode("ascii")
         except UnicodeEncodeError as exc:
             raise OSError(f"{name!r} is not an API-set name") from exc
         return bool(w.apiquery.IsApiSetImplemented(encoded))

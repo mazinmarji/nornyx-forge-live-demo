@@ -35,10 +35,14 @@ WHAT IS COMPARED:
 THE LOADING CLOSURE. For each image the contract names, the modules its
 import and delay-import tables name, and theirs, are found where the loader
 looks. Two sets of directories are kept apart:
-  - where the image's recorded search is sure to look: the directory of its
-    process's executable and the system directory, and, for a search of the
-    image's own directory, that directory first. Only a module found here
-    resolves a name, and only such a module is followed;
+  - where the load is sure to look: the directory of its process's
+    executable and the system directory, and, for a search of the image's own
+    directory, that directory first. Only a module found here resolves a
+    name, and only such a module is followed. A static import is loaded by the
+    same search as its importer, starting from the image's recorded search. A
+    delayed import is loaded when first called, by the delay-load helper's
+    LoadLibrary: the standard search, whatever flags loaded its importer, and
+    so is everything it brings in;
   - where some load might look: those, and the importing module's own
     directory. Every module found here outside the system directory must be
     one of the contract's files, so a planted module refuses even where the
@@ -427,23 +431,24 @@ def _closure(contract: ExecutorContract, image: Image, system: str,
     executable = contract.object(image.in_process_of).path if image.in_process_of else root
     process = look(executable)
     machine = process.machine if process.image else None
-    #: Where the recorded search is sure to look, in the loader's order.
-    sure = _unique(([_parent(root)] if image.search is Search.IMAGE_DIRECTORY else [])
-                   + [_parent(executable), system])
-    queue, seen = [root], {root.lower()}
-    while queue:
-        path = queue.pop(0)
+    def sure(search: Search) -> list[str]:
+        """Where a load of `search` is sure to look, in the loader's order."""
+        return _unique(([_parent(root)] if search is Search.IMAGE_DIRECTORY else [])
+                       + [_parent(executable), system])
+
+    def checked(path: str) -> ModuleFacts | None:
+        """The module's own findings; its facts, if its tables are to be followed."""
         m = look(path)
         if not f.observed(m.exists, subject, f"whether {path} exists"):
-            continue
+            return None
         if not m.exists:
             f.add(Code.MODULE_ABSENT, subject, f"{path} does not exist")
-            continue
+            return None
         if not f.observed(m.kind, subject, f"the kind of {path}"):
-            continue
+            return None
         if m.kind != Kind.FILE.value:
             f.add(Code.MODULE_NOT_IMAGE, subject, f"{path} is a {m.kind}, not a file")
-            continue
+            return None
         mask = m.access.get(sid)
         if f.observed(mask, subject, f"the effective access of {image.opened_by} to {path}"):
             if mask & LOAD_MASK != LOAD_MASK:
@@ -457,24 +462,46 @@ def _closure(contract: ExecutorContract, image: Image, system: str,
                           f"the tables of {path} were read from bytes the contract does "
                           "not name")
         if path.lower() != root.lower() and _parent(path).lower() == system.lower():
-            continue  # the system's own module: checked for access, not followed
+            return None  # the system's own module: checked for access, not followed
         if not f.observed(m.image, subject, f"whether {path} is an image"):
-            continue
+            return None
         if not m.image or m.static is None or m.delayed is None:
             f.add(Code.MODULE_NOT_IMAGE, subject, f"the import tables of {path} cannot be read")
-            continue
+            return None
         if m.machine not in MACHINES:
             f.add(Code.MODULE_MACHINE, subject, f"{path} is not a 64-bit image")
-            continue
+            return None
         if machine is not None and m.machine != machine:
             f.add(Code.MODULE_MACHINE, subject,
                   f"{path} is built for another machine than {executable}")
-        for name in sorted(_unique((*m.static, *m.delayed)), key=str.lower):
+        return m
+
+    # Each module is followed once per search that loads it: a module two
+    # loads reach is resolved under each.
+    queue: list[tuple[str, Search]] = [(root, image.search)]
+    seen = {(root.lower(), image.search)}
+    follow: dict[str, ModuleFacts | None] = {}
+    while queue:
+        path, search = queue.pop(0)
+        if path.lower() not in follow:
+            follow[path.lower()] = checked(path)
+        m = follow[path.lower()]
+        if m is None:
+            continue
+        static = _unique(m.static or ())
+        loads = [(name, search, "imports") for name in static] + [
+            # The delay-load helper loads with LoadLibrary when first called:
+            # the standard search, whatever flags loaded the importer.
+            (name, Search.APPLICATION, "imports by delay")
+            for name in _unique(m.delayed or ())
+            if name.lower() not in {n.lower() for n in static}]
+        for name, how, verb in sorted(loads, key=lambda load: load[0].lower()):
+            sure_here = sure(how)
             found = False
-            for directory in _unique((*sure, _parent(path))):
+            for directory in _unique((*sure_here, _parent(path))):
                 candidate = f"{directory}\\{name}"
                 c = look(candidate)
-                is_sure = directory.lower() in {d.lower() for d in sure}
+                is_sure = directory.lower() in {d.lower() for d in sure_here}
                 if not f.observed(c.exists, subject, f"whether {candidate} exists"):
                     found = found or is_sure
                     continue
@@ -489,22 +516,22 @@ def _closure(contract: ExecutorContract, image: Image, system: str,
                 if not is_sure:
                     continue  # declared, but where this search does not look
                 found = True
-                if candidate.lower() not in seen:
-                    seen.add(candidate.lower())
-                    queue.append(candidate)
+                if (candidate.lower(), how) not in seen:
+                    seen.add((candidate.lower(), how))
+                    queue.append((candidate, how))
             if is_api_set(name):
                 implemented = api_set(name)
                 if f.observed(implemented, subject,
                               f"whether this host implements the API set {name}"):
                     if not implemented:
                         f.add(Code.MODULE_UNRESOLVED, subject,
-                              f"{name}, which {path} imports, is an API set this host "
+                              f"{name}, which {path} {verb}, is an API set this host "
                               "does not implement")
             elif not found:
                 f.add(Code.MODULE_UNRESOLVED, subject,
-                      f"{name}, which {path} imports, is in none of {', '.join(sure)}, "
-                      f"where its {image.search.value} search is sure to look")
-    return f.items
+                      f"{name}, which {path} {verb}, is in none of {', '.join(sure_here)}, "
+                      f"where its {how.value} search is sure to look")
+    return list(dict.fromkeys(f.items))
 
 
 def report_bytes(report: Mapping[str, Any]) -> bytes:

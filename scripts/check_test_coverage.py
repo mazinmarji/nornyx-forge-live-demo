@@ -1629,7 +1629,7 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # turn refuses, effective access read by mask on each object and on each
     # directory above it, a report read back only with its bound digest, and
     # each image's loading closure, 183 collected, floor at band(183) = 165.
-    "tests/test_executor_preflight.py": 172,
+    "tests/test_executor_preflight.py": 175,
     # The observer: a scripted host asked for exactly what a contract names,
     # as the token each role logs on with, every failed read unobserved, and
     # exactly the paths the loading closure looks at; and six readings of a
@@ -2923,12 +2923,19 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # ADDED: the module runs this host's own observer on every platform and
 # asserts what each platform yields.
 #
+# ITS REVIEW LOADS A DELAYED IMPORT BY THE STANDARD SEARCH, measured from a
+# fresh collection of this tree: tests/test_executor_preflight.py 191 -> 194
+# (floor band(194) = 175). 7815 collect across 160 modules; the module-floor
+# sum rises by 3 to 7112 and the aggregate follows to 7120, keeping the same
+# 8 above it; band(n) 7031 -> 7034, the room below what collects stays 695,
+# and the slack the bands grant stays 703. NO SKIP IS ADDED.
+#
 # (rows below):
 #
-#     collected across tests/     7812   (160 modules)
-#     sum of the module floors    7109
-#     band(7812) = ceil(0.9*n)    7031
-#     MINIMUM_COLLECTED           7117
+#     collected across tests/     7815   (160 modules)
+#     sum of the module floors    7112
+#     band(7815) = ceil(0.9*n)    7034
+#     MINIMUM_COLLECTED           7120
 #     above the module sum          8
 #     below what collects         695
 #
@@ -3421,7 +3428,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7117
+MINIMUM_COLLECTED = 7120
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the

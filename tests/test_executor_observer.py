@@ -704,11 +704,19 @@ def test_windows_a_contract_is_observed_end_to_end(tmp_path):
     c = load_contract(document)
     with windows_host() as host:
         observation = observe(c, host)
+        # The query is asked by the set's contract name, whichever spelling an
+        # import table uses; what the loader itself says of each spelling is
+        # kept for the message, since one build answered False for ".dll".
+        raw = {spelling: bool(host._w.apiquery.IsApiSetImplemented(spelling))
+               for spelling in (b"api-ms-win-core-synch-l1-2-0",
+                                b"api-ms-win-core-synch-l1-2-0.dll")}
+        for spelling in (SYNCH, SYNCH[:-4], SYNCH.upper()):
+            assert host.api_set_implemented(spelling) is True, (spelling, raw)
         # This host's loader answers for an API set it does not implement too.
         assert host.api_set_implemented("api-ms-win-nonexistent-l99-99-99.dll") is False
         assert host.api_set_implemented("ext-ms-win-nonexistent-l1-1-0") is False
     # The provider's API set is one this host's loader implements.
-    assert observation.api_sets == {SYNCH: True}
+    assert observation.api_sets == {SYNCH: True}, raw
     for oid in ("forge_zone", "gate", "tools", "provider", "seed_config"):
         facts = observation.objects[oid]
         assert facts.exists is True and facts.kind is not None, oid

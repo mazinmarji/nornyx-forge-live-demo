@@ -491,7 +491,8 @@ def test_a_delayed_import_is_followed_like_a_static_one() -> None:
     files = {CODEX: (("helper.dll",), ("ole32.dll", "later.dll"))}
     assert _loading(_host(files)) == [
         ("MODULE_UNRESOLVED", "image provider as runner",
-         f"later.dll, which {CODEX} imports, is in none of C:\\zf\\codex, {SYSTEM}{SURE}")]
+         f"later.dll, which {CODEX} imports by delay, is in none of C:\\zf\\codex, {SYSTEM}"
+         f"{SURE}")]
 
 
 def test_an_import_is_matched_without_letter_case() -> None:
@@ -644,6 +645,45 @@ def test_a_search_of_the_images_own_directory_resolves_there_and_follows() -> No
     assert ("MODULE_UNRESOLVED", "image probe as runner",
             f"gone.dll, which {DEP} imports, is in none of C:\\zf\\tools, C:\\zf\\codex, "
             f"{SYSTEM}, where its image_directory search is sure to look") in findings
+
+
+def test_a_delayed_import_is_loaded_by_the_standard_search_whatever_loaded_its_importer(
+        ) -> None:
+    """The delay-load helper calls LoadLibrary when the import is first used,
+    so the image's own directory is not searched for it, even under a search
+    that loaded the image from there."""
+    files = {PROBE: (("KERNEL32.dll",), ("dep.dll",)), DEP: (("KERNEL32.dll",), ())}
+    assert _loading(_host(files), _plugin_document("image_directory")) == [
+        ("MODULE_UNRESOLVED", "image probe as runner",
+         f"dep.dll, which {PROBE} imports by delay, is in none of C:\\zf\\codex, {SYSTEM}"
+         f"{SURE}")]
+
+
+def test_what_a_delayed_import_brings_in_is_loaded_by_the_standard_search_too() -> None:
+    """A module the probe loads by delay, beside the provider, statically
+    imports one that lies only beside the probe: that load is the helper's
+    LoadLibrary too, so it does not resolve."""
+    lazy = "C:\\zf\\codex\\lazy.dll"
+    tables = {lazy: (("dep.dll",), ()), DEP: (("KERNEL32.dll",), ()),
+              PROBE: (("KERNEL32.dll",), ("lazy.dll",))}
+    doc = _plugin_document("image_directory")
+    doc["objects"].append(dict(
+        next(o for o in doc["objects"] if o["id"] == "probe_dep"), id="probe_lazy",
+        path=lazy, sha256=module_facts(lazy, {lazy.lower(): tables[lazy]}).sha256))
+    # As their own processes, the probe's sandbox accounts do not find the
+    # lazy module at all: it lies beside the provider, not beside the probe.
+    elsewhere = (f"lazy.dll, which {PROBE} imports by delay, is in none of C:\\zf\\tools, "
+                 f"{SYSTEM}{SURE}")
+    assert sorted(_loading(_host(tables), doc)) == sorted([
+        ("MODULE_UNRESOLVED", "image probe as runner",
+         f"dep.dll, which {lazy} imports, is in none of C:\\zf\\codex, {SYSTEM}{SURE}"),
+        ("MODULE_UNRESOLVED", "image probe as sandbox_offline", elsewhere),
+        ("MODULE_UNRESOLVED", "image probe as sandbox_online", elsewhere)])
+
+
+def test_a_name_imported_both_ways_is_loaded_with_its_importer() -> None:
+    files = {PROBE: (("KERNEL32.dll", "dep.dll"), ("dep.dll",)), DEP: (("KERNEL32.dll",), ())}
+    assert _loading(_host(files), _plugin_document("image_directory")) == []
 
 
 def test_a_planted_module_beside_a_module_loaded_by_name_refuses_under_either_search() -> None:
