@@ -69,6 +69,9 @@ OUTPUT_GRACE_SECONDS = 10
 #: seconds. Termination is asynchronous: TerminateJobObject and
 #: TerminateProcess return before the processes have exited.
 END_GRACE_SECONDS = 10
+ERROR_MORE_DATA = 234
+#: The most processes a job's listing is grown to hold.
+MAX_LISTED_PROCESSES = 1 << 16
 
 _API: Any = None
 
@@ -495,12 +498,20 @@ class WindowsLaunchPlatform:
         still in the job is opened first, and waited on after the job is ended;
         and the job is ended again until it counts none. A process this
         creator cannot open is not waited on by handle: the count still covers
-        it."""
+        it.
+
+        A listing that fails does not stop the job being ended: the job is
+        ended and counted down all the same, and the failure is raised after,
+        because then some process was waited on by the count alone."""
         w = self._w
         deadline = time.monotonic() + END_GRACE_SECONDS
         accounting = w.JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
+        unlisted: OSError | None = None
         while True:
-            members = self._members(job)
+            try:
+                members = self._members(job)
+            except OSError as error:
+                members, unlisted = [], error
             try:
                 if not w.kernel.TerminateJobObject(job, 1):
                     raise w.error()
@@ -516,24 +527,41 @@ class WindowsLaunchPlatform:
                                                       w.ctypes.sizeof(accounting), None):
                 raise w.error()
             if accounting.ActiveProcesses == 0:
-                return
+                break
             if time.monotonic() >= deadline:
                 raise OSError(f"{accounting.ActiveProcesses} process(es) of the job had not "
                               f"exited {END_GRACE_SECONDS} s after it was ended")
             time.sleep(0.05)
+        if unlisted is not None:
+            raise OSError(f"the job was ended and counts no process, but its processes "
+                          f"could not all be listed to wait on each: {unlisted}")
 
-    def _members(self, job: Any) -> list[Any]:
+    def _members(self, job: Any, capacity: int = 1024) -> list[Any]:
         """A waitable handle to each process now in the job that this creator
-        can open, each checked to be in the job after it was opened."""
+        can open, each checked to be in the job after it was opened.
+
+        The list is read into a buffer that grows until it holds every
+        process the job has, as the structure's documentation requires: a
+        partial list would leave processes unwaited."""
         w = self._w
-        capacity = 1024
-        buffer = (w.ctypes.c_size_t * (capacity + 1))()  # two DWORDs, then the ids
-        if not w.kernel.QueryInformationJobObject(job, 3, buffer, w.ctypes.sizeof(buffer),
-                                                  None):
-            raise w.error()
-        listed = min(capacity, buffer[0] >> 32)  # NumberOfProcessIdsInList
+        id_size = w.ctypes.sizeof(w.ctypes.c_size_t)
+        while True:
+            # JOBOBJECT_BASIC_PROCESS_ID_LIST: NumberOfAssignedProcesses and
+            # NumberOfProcessIdsInList, two DWORDs, then a ULONG_PTR per id.
+            buffer = (w.ctypes.c_char * (8 + capacity * id_size))()
+            ok = w.kernel.QueryInformationJobObject(job, 3, buffer, w.ctypes.sizeof(buffer),
+                                                    None)
+            if not ok and w.ctypes.get_last_error() != ERROR_MORE_DATA:
+                raise w.error()
+            assigned, listed = (w.DWORD * 2).from_buffer(buffer)
+            if ok and listed >= assigned:
+                break
+            if capacity >= MAX_LISTED_PROCESSES:
+                raise OSError(f"the job holds {assigned} processes, more than "
+                              f"{MAX_LISTED_PROCESSES} can be listed")
+            capacity = min(MAX_LISTED_PROCESSES, max(capacity * 2, assigned + 64))
         members = []
-        for pid in buffer[1:1 + listed]:
+        for pid in (w.ctypes.c_size_t * listed).from_buffer(buffer, 8):
             # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
             handle = w.kernel.OpenProcess(0x00100000 | 0x1000, False, pid)
             if not handle:

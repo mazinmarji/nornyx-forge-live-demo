@@ -342,6 +342,48 @@ def test_windows_output_holding_the_key_is_withheld(tmp_path):
     assert KEY not in json.dumps(record.as_document())
 
 
+@on_windows
+def test_windows_the_job_listing_grows_and_a_failed_listing_still_ends_the_job(monkeypatch):
+    """A job's process list is read into a buffer that grows until it holds
+    every process: here from one slot to three processes. And a listing that
+    fails does not stop the job being ended: its processes still exit, and
+    the failure is raised after."""
+    platform = WindowsLaunchPlatform()
+    w = platform._w
+    sleeper = [_interpreter(), "-I", "-S", "-c", "import time; time.sleep(120)"]
+    started, jobs = [], []
+    try:
+        for listing in ("grows", "fails"):
+            job = platform.create_job(0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            jobs.append(job)
+            batch = [subprocess.Popen(sleeper) for _ in range(3)]
+            started += batch
+            for child in batch:
+                assert w.kernel.AssignProcessToJobObject(job, int(child._handle))
+            if listing == "grows":
+                members = platform._members(job, capacity=1)
+                try:
+                    assert len(members) == 3
+                finally:
+                    for member in members:
+                        w.kernel.CloseHandle(member)
+                platform.end_job(job)
+            else:
+                def unlistable(job, capacity=1024):
+                    raise OSError("listing refused")
+                monkeypatch.setattr(platform, "_members", unlistable)
+                with pytest.raises(OSError, match="was ended and counts no process.*"
+                                                  "listing refused"):
+                    platform.end_job(job)
+            assert [child.wait(timeout=10) for child in batch] == [1, 1, 1]
+    finally:
+        for child in started:
+            if child.poll() is None:
+                child.kill()
+        for job in jobs:
+            platform.close_job(job)
+
+
 # --- Windows, as a temporary local account ---------------------------------------
 
 def _grant(path: Path, sid: str) -> None:
