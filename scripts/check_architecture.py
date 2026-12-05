@@ -1147,9 +1147,34 @@ forbidden = {
     # so the claim is made checkable here. Imports only, like the entries
     # above: a Windows function reached through ctypes is not an import, and
     # the observer's ctypes declarations are its whole list of such calls.
+    # The import-table reader reads bytes it is given: it opens no file,
+    # loads no module and runs nothing.
+    "src/nornyx_forge/pe_imports.py": {
+        "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
+        "tempfile", "urllib", "ctypes", "os", "pathlib", "io",
+    },
     "src/nornyx_forge/executor_observer.py": {
         "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
         "tempfile", "urllib",
+    },
+    # The report writer reads a contract, has the observer read the host and
+    # writes one new file: it starts nothing and calls no system function.
+    "src/nornyx_forge/executor_preflight_run.py": {
+        "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
+        "tempfile", "urllib", "ctypes",
+    },
+    # The launch plan decides a start as data: it reads no host, opens no
+    # file and starts nothing.
+    "src/nornyx_forge/executor_launch.py": {
+        "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
+        "tempfile", "urllib", "ctypes", "os", "pathlib", "io",
+    },
+    # The launcher orders a platform's calls and calls no system function
+    # itself: every start, wait and teardown goes through the platform it is
+    # given.
+    "src/nornyx_forge/executor_launcher.py": {
+        "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
+        "tempfile", "urllib", "ctypes", "os", "pathlib",
     },
 }
 for relative, banned in forbidden.items():

@@ -1,0 +1,429 @@
+"""The launch plan: one start of a runner's first process, decided as data.
+
+WHAT THIS IS. Given an admitted executor contract and one run's inputs, a
+plan fixes everything the start decides before anything starts: the runner
+and the account SID its logon must yield, the executable and its command line,
+the working directory, the environment block, the desktop the process gets,
+the creation flags and the job's limits. It also judges the logon's token and
+searches captured output for a secret. `executor_launcher.launch` carries a
+plan out on a platform. This module starts nothing and reads nothing from the
+host.
+
+THE ENVIRONMENT IS CONSTRUCTED, NEVER INHERITED. The block holds exactly the
+contract's environment names, each with a value the run supplies, and nothing
+else: no variable of the creator's environment reaches the process. A name
+the contract lists and the run does not supply refuses, and so does one the
+run supplies and the contract does not list. The block is sorted the way
+Windows sorts one: by name, without regard to case.
+
+A SECRET IS A VALUE, NOT A NAME. The run wraps each value it must not disclose
+(the provider's key, say) in `Secret`. A plan's document shows that name with
+its value withheld, and so does every record made from it. The value is
+revealed in one place only, `LaunchPlan.environment_block`, which the
+launcher hands to the start of that one process and to nothing else.
+
+THE DESKTOP FOLLOWS THE CONTRACT'S POLICY (`DesktopPlan`):
+  null              no station or desktop named: the process inherits its
+                    creator's;
+  private station   a station and its one desktop, both made for this run;
+  per-run desktop   a desktop made for this run in the interactive station,
+                    which the plan names and does not change.
+A created object grants the run's logon SID `RUN_DESKTOP_ACCESS` or
+`RUN_STATION_ACCESS`, and nothing else. Which policy works in which context is
+measured, not argued: the contract may name only a policy that passed.
+
+THE TOKEN IS JUDGED BEFORE IT IS USED (`judge_token`). The logon's token must
+belong to the runner's SID, be a batch logon and not an interactive one, carry
+a logon SID, not be elevated, and not have Administrators enabled. Any other
+token refuses before a profile, a desktop or a process exists.
+
+THE START IS SUSPENDED, IN A JOB. The process is created suspended
+(`CREATION_FLAGS`), put in a job that kills every process in it when the
+job's last handle closes and that permits no breakaway (`JOB_LIMIT_FLAGS`),
+and only then resumed. A process a service starts on the run's behalf, such
+as the secondary logon service's, is not in that job; seeing those is the
+process observer's work, not the job's.
+
+WHAT A PLAN DOES NOT ESTABLISH. That the host matches the contract (the
+preflight's work), that the start is authorized, or any confinement property.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any
+
+from nornyx_forge.executor_contract import (
+    ADMINISTRATORS_SID,
+    DesktopPolicy,
+    ExecutorContract,
+    Kind,
+    Role,
+    StateClass,
+)
+
+SCHEMA = "nornyx.forge.executor_launch_plan.v1"
+
+#: The logon-type SIDs a token carries: S-1-5-3 for a batch logon, S-1-5-4
+#: for an interactive one.
+BATCH_LOGON_SID = "S-1-5-3"
+INTERACTIVE_LOGON_SID = "S-1-5-4"
+
+#: CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW. The
+#: process is created suspended so that it is in its job before its first
+#: instruction; its environment block is UTF-16; it gets a console with no
+#: window, which the console programs it starts inherit instead of each
+#: opening one of their own.
+CREATE_SUSPENDED = 0x00000004
+CREATE_UNICODE_ENVIRONMENT = 0x00000400
+CREATE_NO_WINDOW = 0x08000000
+CREATION_FLAGS = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW
+
+#: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION.
+#: Neither breakaway limit is set (JOB_OBJECT_LIMIT_BREAKAWAY_OK 0x800,
+#: JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK 0x1000), so no process of the job can
+#: start one outside it.
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION = 0x00000400
+JOB_BREAKAWAY_LIMITS = 0x00000800 | 0x00001000
+JOB_LIMIT_FLAGS = (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                   | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION)
+
+#: The nine desktop-specific rights, DESKTOP_READOBJECTS through
+#: DESKTOP_SWITCHDESKTOP, granted to the run's logon SID on a desktop made for
+#: the run; and the nine window-station-specific rights, from enumerating
+#: desktops through reading the screen, on a station made for it. Both masks
+#: are 0x37f.
+RUN_DESKTOP_ACCESS = 0x037F
+RUN_STATION_ACCESS = 0x037F
+
+#: The longest command line CreateProcess takes, in characters, its NUL
+#: excluded.
+MAX_COMMAND_LINE = 32_766
+
+#: The longest a run may be given, in seconds: one day.
+MAX_TIMEOUT_SECONDS = 86_400
+
+_RUN_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+_SID = re.compile(r"S-1-[0-9]+(-[0-9]+)+")
+
+
+class LaunchRefused(ValueError):
+    """The start may not proceed. `problems` holds every reason found."""
+
+    def __init__(self, problems: Sequence[str]) -> None:
+        self.problems = tuple(problems)
+        super().__init__("; ".join(self.problems))
+
+
+class Secret:
+    """A value the run must not disclose. Its text never appears in a repr,
+    a str or a format; `reveal` is the one way to read it."""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: str) -> None:
+        if not isinstance(value, str):
+            raise TypeError("a secret's value is a str")
+        self._value = value
+
+    def reveal(self) -> str:
+        return self._value
+
+    def __repr__(self) -> str:
+        return "Secret(<withheld>)"
+
+    __str__ = __repr__
+
+    def __format__(self, spec: str) -> str:
+        return repr(self)
+
+    def __reduce__(self) -> Any:
+        raise TypeError("a secret is not serialized")
+
+
+class Station(str, Enum):
+    """The window station a run's process connects to."""
+
+    INHERITED = "inherited"
+    PRIVATE = "private"
+    INTERACTIVE = "interactive"
+
+
+@dataclass(frozen=True)
+class DesktopPlan:
+    policy: DesktopPolicy
+    station: Station
+    #: The station's name when the run makes it; None for the interactive
+    #: station, whose name the platform knows, and for an inherited one.
+    station_name: str | None
+    #: The desktop's name, None when the process inherits its creator's.
+    desktop_name: str | None
+    create_station: bool
+    create_desktop: bool
+    #: What the run's logon SID is granted on what the run makes; None where
+    #: it makes nothing.
+    station_access: int | None
+    desktop_access: int | None
+
+    def as_document(self) -> dict[str, Any]:
+        return {
+            "policy": self.policy.value,
+            "station": self.station.value,
+            "station_name": self.station_name,
+            "desktop_name": self.desktop_name,
+            "create_station": self.create_station,
+            "create_desktop": self.create_desktop,
+            "station_access": self.station_access,
+            "desktop_access": self.desktop_access,
+        }
+
+
+def desktop_plan(policy: DesktopPolicy, run_id: str) -> DesktopPlan:
+    name = f"nornyx-run-{run_id}"
+    if policy is DesktopPolicy.NULL:
+        return DesktopPlan(policy, Station.INHERITED, None, None, False, False, None, None)
+    if policy is DesktopPolicy.PRIVATE_STATION:
+        return DesktopPlan(policy, Station.PRIVATE, name, "Default", True, True,
+                           RUN_STATION_ACCESS, RUN_DESKTOP_ACCESS)
+    if policy is DesktopPolicy.PER_RUN_DESKTOP_IN_INTERACTIVE_STATION:
+        return DesktopPlan(policy, Station.INTERACTIVE, None, name, False, True,
+                           None, RUN_DESKTOP_ACCESS)
+    raise ValueError(f"no desktop plan for {policy!r}")  # pragma: no cover - closed enum
+
+
+def windows_command_line(argv: Sequence[str]) -> str:
+    """The command line whose parse by CommandLineToArgvW, and by the C
+    runtime's, is `argv`. The first element is the program's path, which
+    Windows reads up to its closing quote with no escape, so it may not hold
+    a quote; every element after it is quoted where it must be, with the
+    backslashes before a quote, and before the closing quote, doubled."""
+    if not argv:
+        raise ValueError("a command line names its program")
+    program, *rest = argv
+    if not program or '"' in program:
+        raise ValueError("the program's path is non-empty and holds no quote")
+    parts = [f'"{program}"']
+    for arg in rest:
+        if arg and not any(c in arg for c in ' \t\n\v"'):
+            parts.append(arg)
+            continue
+        out, backslashes = ['"'], 0
+        for c in arg:
+            if c == "\\":
+                backslashes += 1
+            elif c == '"':
+                out.append("\\" * (2 * backslashes + 1) + '"')
+                backslashes = 0
+            else:
+                out.append("\\" * backslashes + c)
+                backslashes = 0
+        out.append("\\" * (2 * backslashes) + '"')
+        parts.append("".join(out))
+    return " ".join(parts)
+
+
+@dataclass(frozen=True)
+class TokenFacts:
+    """What a logon's token holds, as a platform read it."""
+
+    user_sid: str
+    #: The logon SID, None if the token carries none.
+    logon_sid: str | None
+    #: The SIDs of the token's enabled groups.
+    groups: frozenset[str]
+    elevated: bool
+
+    def as_document(self) -> dict[str, Any]:
+        return {"user_sid": self.user_sid, "logon_sid": self.logon_sid,
+                "groups": sorted(self.groups), "elevated": self.elevated}
+
+
+@dataclass(frozen=True)
+class LaunchPlan:
+    run_id: str
+    contract_sha256: str
+    runner: str
+    account_sid: str
+    image: str
+    executable: str
+    arguments: tuple[str, ...]
+    command_line: str
+    working_directory: str
+    #: (name, value) in block order; a Secret stays wrapped.
+    environment: tuple[tuple[str, str | Secret], ...]
+    desktop: DesktopPlan
+    creation_flags: int
+    job_limit_flags: int
+    timeout_seconds: int
+
+    @property
+    def secrets(self) -> tuple[tuple[str, Secret], ...]:
+        return tuple((n, v) for n, v in self.environment if isinstance(v, Secret))
+
+    def environment_block(self) -> str:
+        """The block CreateProcess takes with CREATE_UNICODE_ENVIRONMENT:
+        NAME=value entries, each ended by NUL, and one more NUL. The one
+        place a secret's value is revealed."""
+        entries = [f"{n}={v.reveal() if isinstance(v, Secret) else v}"
+                   for n, v in self.environment]
+        return "".join(f"{e}\0" for e in entries) + "\0"
+
+    def as_document(self) -> dict[str, Any]:
+        return {
+            "schema": SCHEMA,
+            "run_id": self.run_id,
+            "contract_sha256": self.contract_sha256,
+            "runner": self.runner,
+            "account_sid": self.account_sid,
+            "image": self.image,
+            "executable": self.executable,
+            "arguments": list(self.arguments),
+            "command_line": self.command_line,
+            "working_directory": self.working_directory,
+            "environment": [
+                {"name": n, "withheld": True} if isinstance(v, Secret)
+                else {"name": n, "value": v}
+                for n, v in self.environment],
+            "desktop": self.desktop.as_document(),
+            "creation_flags": self.creation_flags,
+            "job_limit_flags": self.job_limit_flags,
+            "timeout_seconds": self.timeout_seconds,
+        }
+
+
+def _has_nul(text: str) -> bool:
+    return "\0" in text
+
+
+def plan_launch(contract: ExecutorContract, *, run_id: str, runner: str, image: str,
+                arguments: Sequence[str], working_directory: str,
+                environment: Mapping[str, str | Secret],
+                timeout_seconds: int) -> LaunchPlan:
+    """A plan for starting `image` as `runner`, or LaunchRefused with every
+    reason found. `working_directory` names one of the contract's run
+    directories; `environment` supplies a value for each of its names."""
+    problems: list[str] = []
+    if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id):
+        problems.append(f"run_id {run_id!r} is not 1 to 32 of a-z, 0-9 and '-', "
+                        "starting with a letter or digit")
+    principal = next((p for p in contract.principals if p.id == runner), None)
+    if principal is None:
+        problems.append(f"runner {runner!r} is not a principal of the contract")
+    elif principal.role is not Role.RUNNER:
+        problems.append(f"{runner!r} is a {principal.role.value} principal, not a runner")
+    elif not principal.enabled:
+        problems.append(f"runner {runner!r} is a disabled account")
+
+    executable = ""
+    entry = next((i for i in contract.images
+                  if i.object == image and i.opened_by == runner), None)
+    if entry is None:
+        problems.append(f"no image of the contract is {image!r} opened by {runner!r}")
+    elif entry.in_process_of is not None:
+        problems.append(f"{image!r} is loaded in the process of {entry.in_process_of!r}, "
+                        "not a process's executable")
+    else:
+        executable = contract.object(image).path
+
+    workdir = next((o for o in contract.objects if o.id == working_directory), None)
+    if workdir is None:
+        problems.append(f"working_directory {working_directory!r} is not an object "
+                        "of the contract")
+    elif workdir.state is not StateClass.RUN or workdir.kind is not Kind.DIRECTORY:
+        problems.append(f"working_directory {working_directory!r} is a "
+                        f"{workdir.state.value} {workdir.kind.value}, not a run directory")
+
+    if isinstance(arguments, (str, bytes)):
+        problems.append("arguments is a sequence of arguments, not one string")
+        arguments = ()
+    args = tuple(arguments)
+    for n, arg in enumerate(args):
+        if not isinstance(arg, str):
+            problems.append(f"arguments[{n}] is not a str")
+        elif _has_nul(arg):
+            problems.append(f"arguments[{n}] holds a NUL")
+
+    wanted, supplied = set(contract.environment_names), set(environment)
+    for name in sorted(wanted - supplied):
+        problems.append(f"the environment has no value for {name!r}, which the contract names")
+    for name in sorted(supplied - wanted, key=str):
+        problems.append(f"the environment supplies {name!r}, which the contract does not name")
+    for name in sorted(wanted & supplied):
+        value = environment[name]
+        if isinstance(value, Secret):
+            if _has_nul(value.reveal()):
+                problems.append(f"the value of {name!r} holds a NUL")
+        elif not isinstance(value, str):
+            problems.append(f"the value of {name!r} is neither a str nor a Secret")
+        elif _has_nul(value):
+            problems.append(f"the value of {name!r} holds a NUL")
+
+    if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int)
+            or not 1 <= timeout_seconds <= MAX_TIMEOUT_SECONDS):
+        problems.append(f"timeout_seconds {timeout_seconds!r} is not a whole number "
+                        f"of seconds from 1 to {MAX_TIMEOUT_SECONDS}")
+    command_line = ""
+    if executable and all(isinstance(a, str) and not _has_nul(a) for a in args):
+        command_line = windows_command_line((executable, *args))
+        if len(command_line) > MAX_COMMAND_LINE:
+            problems.append(f"the command line is {len(command_line)} characters; "
+                            f"Windows takes at most {MAX_COMMAND_LINE}")
+    if problems:
+        raise LaunchRefused(problems)
+
+    assert principal is not None and workdir is not None
+    return LaunchPlan(
+        run_id=run_id,
+        contract_sha256=contract.sha256,
+        runner=runner,
+        account_sid=principal.sid,
+        image=image,
+        executable=executable,
+        arguments=args,
+        command_line=command_line,
+        working_directory=workdir.path,
+        environment=tuple((n, environment[n])
+                          for n in sorted(wanted, key=lambda n: (n.upper(), n))),
+        desktop=desktop_plan(contract.desktop_policy, run_id),
+        creation_flags=CREATION_FLAGS,
+        job_limit_flags=JOB_LIMIT_FLAGS,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+def judge_token(plan: LaunchPlan, facts: TokenFacts) -> list[str]:
+    """Every reason the logon's token may not start the plan's process."""
+    problems: list[str] = []
+    if facts.user_sid != plan.account_sid:
+        problems.append(f"the logon's token belongs to {facts.user_sid}, "
+                        f"not to the runner's {plan.account_sid}")
+    if BATCH_LOGON_SID not in facts.groups:
+        problems.append("the logon's token is not a batch logon's")
+    if INTERACTIVE_LOGON_SID in facts.groups:
+        problems.append("the logon's token is an interactive logon's")
+    if facts.logon_sid is None or not _SID.fullmatch(facts.logon_sid):
+        problems.append("the logon's token carries no logon SID")
+    if facts.elevated:
+        problems.append("the logon's token is elevated")
+    if ADMINISTRATORS_SID in facts.groups:
+        problems.append("the logon's token has Administrators enabled")
+    return problems
+
+
+def disclosed(plan: LaunchPlan, *captured: bytes) -> tuple[str, ...]:
+    """The names of the plan's secrets whose value appears in any captured
+    output, in UTF-8 or in UTF-16. A run whose output holds one has disclosed
+    it, and its record withholds that output."""
+    found = []
+    for name, secret in plan.secrets:
+        value = secret.reveal()
+        if not value:
+            continue
+        forms = {value.encode("utf-8"), value.encode("utf-16-le")}
+        if any(form in blob for blob in captured for form in forms):
+            found.append(name)
+    return tuple(found)

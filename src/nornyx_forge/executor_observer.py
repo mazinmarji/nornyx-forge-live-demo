@@ -8,6 +8,14 @@ terminal-services process list, the service control manager and the
 registry. It only reads. It creates no account, changes no right or ACL,
 starts no process and writes no file.
 
+IT READS AS A NATIVE PROCESS OR NOT AT ALL. Under WOW64, a 32-bit process's
+reads of the system directory are redirected to the 32-bit one, while the
+path it records still names the native one; the closure would then judge
+64-bit images against modules no 64-bit loader sees. So `WindowsHost`
+refuses to exist, before any read, in a process that runs under WOW64, as
+IsWow64Process2 reports it. Every fact is then unobserved and no report is
+written.
+
 A FACT IT COULD NOT READ IS None. A read that fails with an operating-system
 error, or that the host declares incomplete (`Unobservable`), becomes None,
 and the preflight refuses None as FACT_NOT_OBSERVED. Any other exception is
@@ -57,7 +65,20 @@ HOW EACH FACT IS READ:
               plain directory reads as unobserved for every principal: a
               reparse point there means the path names something whose own
               ancestors were never read;
-  services    present when the service control manager opens it by name.
+  services    present when the service control manager opens it by name;
+  modules     every path each image's loading closure looks at, which
+              `executor_preflight.loading_closure` itself names: the observer
+              walks the closure with a reader of this host, so it reads
+              exactly the paths the preflight judges. Each is opened as an
+              object is, shared for reading only, and read whole; its SHA-256
+              and its import tables are taken from those same bytes, so the
+              tables judged are those of the digest recorded. The access read
+              is that of each account that opens an image. The system
+              directory is the one this process's own system calls report;
+  API sets    for each API set a module of the closure imports, whether this
+              host's loader implements it, as IsApiSetImplemented answers
+              for the set's contract name (its import name without ".dll").
+              A host without that query leaves every API set unobserved.
 
 THE LOGON SIDS. Authz computes a SID's groups from the account database and
 the always-present well-known SIDs. It does not add the SIDs a logon itself
@@ -97,7 +118,15 @@ from nornyx_forge.executor_contract import (
     Role,
     StateClass,
 )
-from nornyx_forge.executor_preflight import LaunchFacts, ObjectFacts, Observation, PrincipalFacts
+from nornyx_forge.executor_preflight import (
+    LaunchFacts,
+    ModuleFacts,
+    ObjectFacts,
+    Observation,
+    PrincipalFacts,
+    loading_closure,
+)
+from nornyx_forge.pe_imports import ImageRefused, read_imports
 
 LOCAL = "S-1-2-0"
 LOCAL_ACCOUNT = "S-1-5-113"
@@ -159,6 +188,8 @@ class Examined:
     sha256: str | None = None
     #: The effective access mask of each subject's SID; None where unread.
     access: Mapping[str, int | None] = field(default_factory=dict)
+    #: A file's whole content, where it was asked for.
+    content: bytes | None = None
 
 
 class Host(Protocol):
@@ -176,6 +207,9 @@ class Host(Protocol):
     def profile_present(self, sid: str) -> bool: ...
     def examine(self, path: str, *, digest: bool, subjects: Sequence[Subject]) -> Examined: ...
     def service_present(self, name: str) -> bool: ...
+    def system_directory(self) -> str: ...
+    def module(self, path: str, *, subjects: Sequence[Subject]) -> Examined: ...
+    def api_set_implemented(self, name: str) -> bool: ...
 
 
 T = TypeVar("T")
@@ -218,8 +252,47 @@ def observe(contract: ExecutorContract, host: Host) -> Observation:
         ancestors[path] = {s.sid: seen.access.get(s.sid) if seen is not None and plain else None
                            for s in others}
     services = {name: _service(host, name) for name in contract.services_absent}
+    system = _read(host.system_directory)
+    files: dict[str, ModuleFacts] = {}
+    api_sets: dict[str, bool | None] = {}
+    if system is not None:
+        openers = tuple(subjects[pid] for pid in sorted({i.opened_by for i in contract.images}))
+
+        def look(path: str) -> ModuleFacts:
+            key = path.lower()
+            if key not in files:
+                files[key] = _module(host, path, openers)
+            return files[key]
+
+        def implemented(name: str) -> bool | None:
+            key = name.lower()
+            if key not in api_sets:
+                api_sets[key] = _read(lambda: host.api_set_implemented(name))
+            return api_sets[key]
+
+        loading_closure(contract, system, look, implemented)
     return Observation(launch=launch, principals=principals, objects=objects,
-                       services=services, ancestors=ancestors)
+                       services=services, ancestors=ancestors, system_directory=system,
+                       files=files, api_sets=api_sets)
+
+
+def _module(host: Host, path: str, subjects: tuple[Subject, ...]) -> ModuleFacts:
+    seen = _read(lambda: host.module(path, subjects=subjects))
+    if seen is None:
+        return ModuleFacts()
+    if not seen.exists:
+        return ModuleFacts(exists=False)
+    access = {s.sid: seen.access.get(s.sid) for s in subjects}
+    if seen.kind != FILE or seen.content is None:
+        return ModuleFacts(exists=True, kind=seen.kind, access=access)
+    sha256 = hashlib.sha256(seen.content).hexdigest()
+    try:
+        imports = read_imports(seen.content)
+    except ImageRefused:
+        return ModuleFacts(exists=True, kind=FILE, sha256=sha256, image=False, access=access)
+    return ModuleFacts(exists=True, kind=FILE, sha256=sha256, image=True,
+                       machine=imports.machine, static=imports.static,
+                       delayed=imports.delayed, access=access)
 
 
 def _examine(host: Host, path: str, digest: bool,
@@ -278,7 +351,8 @@ def _rights(host: Host, sids: Sequence[str]) -> frozenset[str] | None:
 
 
 def windows_host() -> WindowsHost:
-    """This host's reader, or `Unobservable` where this host is not Windows."""
+    """This host's reader, or `Unobservable` where this host is not Windows or
+    this process runs under WOW64."""
     if sys.platform != "win32":
         raise Unobservable("the executor observer reads Windows hosts only")
     return WindowsHost()
@@ -300,11 +374,43 @@ _STATUS_NO_SUCH_LOGON_SESSION = 0xC000005F
 _PROFILE_LIST = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
 
 
+#: What IsWow64Process2 reports as the process machine of a process that
+#: does not run under WOW64 (IMAGE_FILE_MACHINE_UNKNOWN).
+NOT_WOW64 = 0
+
+
+def refuse_redirected(process_machine: int | None) -> None:
+    """Refuse an observer whose reads of the system directory are redirected.
+
+    `process_machine` is what IsWow64Process2 reports for this process, or
+    None where it could not say: that refuses too."""
+    if process_machine is None:
+        raise Unobservable("whether this observer runs under WOW64 could not be read")
+    if process_machine != NOT_WOW64:
+        raise Unobservable(
+            f"this observer runs under WOW64 (machine {process_machine:#06x}), so its reads "
+            "of the system directory are redirected to the 32-bit one; run it with a "
+            "64-bit interpreter")
+
+
+def _process_machine(w: Any) -> int | None:
+    if w.IsWow64Process2 is None:
+        return None
+    process, native = w.ctypes.c_ushort(), w.ctypes.c_ushort()
+    if not w.IsWow64Process2(w.kernel.GetCurrentProcess(), w.ctypes.byref(process),
+                             w.ctypes.byref(native)):
+        return None
+    return process.value
+
+
 class WindowsHost:
-    """Reads the running Windows host. Use it as a context manager."""
+    """Reads the running Windows host. Use it as a context manager.
+
+    Refuses, as `Unobservable`, in a process that runs under WOW64."""
 
     def __init__(self) -> None:
         self._w = _windows_api()
+        refuse_redirected(_process_machine(self._w))
         self._rm: Any = None
         self._policy: Any = None
         self._domain: str | None = None
@@ -670,10 +776,39 @@ class WindowsHost:
 
     # -- objects -------------------------------------------------------------
 
-    def examine(self, path: str, *, digest: bool, subjects: Sequence[Subject]) -> Examined:
+    def system_directory(self) -> str:
         w = self._w
-        access = 0x0080 | 0x00020000 | (0x0001 if digest else 0)
-        share = 0x1 if digest else 0x7
+        buffer = w.ctypes.create_unicode_buffer(32768)
+        length = w.kernel.GetSystemDirectoryW(buffer, len(buffer))
+        if not length or length >= len(buffer):
+            raise w.error()
+        return buffer.value
+
+    def module(self, path: str, *, subjects: Sequence[Subject]) -> Examined:
+        return self._open(path, digest=False, content=True, subjects=subjects)
+
+    def api_set_implemented(self, name: str) -> bool:
+        w = self._w
+        if w.apiquery is None:
+            raise OSError("this host's loader does not say which API sets it implements")
+        # The query takes the contract's name, which an import table spells
+        # with ".dll": some builds answer False for that spelling.
+        contract = name[:-4] if name.lower().endswith(".dll") else name
+        try:
+            encoded = contract.encode("ascii")
+        except UnicodeEncodeError as exc:
+            raise OSError(f"{name!r} is not an API-set name") from exc
+        return bool(w.apiquery.IsApiSetImplemented(encoded))
+
+    def examine(self, path: str, *, digest: bool, subjects: Sequence[Subject]) -> Examined:
+        return self._open(path, digest=digest, content=False, subjects=subjects)
+
+    def _open(self, path: str, *, digest: bool, content: bool,
+              subjects: Sequence[Subject]) -> Examined:
+        w = self._w
+        reads = digest or content
+        access = 0x0080 | 0x00020000 | (0x0001 if reads else 0)
+        share = 0x1 if reads else 0x7
         flags = 0x02000000 | 0x00200000  # BACKUP_SEMANTICS, OPEN_REPARSE_POINT
         handle = w.kernel.CreateFileW(path, access, share, None, 3, flags, None)
         if handle == w.INVALID_HANDLE_VALUE:
@@ -691,6 +826,7 @@ class WindowsHost:
                 kind = DIRECTORY
             else:
                 kind = FILE
+            data = self._content(handle) if content and kind == FILE else None
             sha256 = self._hash(handle) if digest and kind == FILE else None
             descriptor = w.c_void_p()
             code = w.advapi.GetSecurityInfo(handle, 1, 0x1 | 0x2 | 0x4, None, None, None, None,
@@ -706,9 +842,21 @@ class WindowsHost:
                         masks[subject.sid] = None
             finally:
                 w.kernel.LocalFree(descriptor)
-            return Examined(exists=True, kind=kind, sha256=sha256, access=masks)
+            return Examined(exists=True, kind=kind, sha256=sha256, access=masks, content=data)
         finally:
             w.kernel.CloseHandle(handle)
+
+    def _content(self, handle: Any) -> bytes:
+        w = self._w
+        parts: list[bytes] = []
+        chunk = w.ctypes.create_string_buffer(1 << 20)
+        read = w.DWORD()
+        while True:
+            if not w.kernel.ReadFile(handle, chunk, len(chunk), w.ctypes.byref(read), None):
+                raise w.error()
+            if not read.value:
+                return b"".join(parts)
+            parts.append(w.ctypes.string_at(chunk, read.value))
 
     def _hash(self, handle: Any) -> str:
         w = self._w
@@ -818,6 +966,12 @@ def _windows_api() -> Any:
     declare(kernel.CreateFileW, HANDLE, LPCWSTR, DWORD, DWORD, c_void_p, DWORD, DWORD, HANDLE)
     declare(kernel.GetFileInformationByHandle, BOOL, HANDLE, P(BY_HANDLE_FILE_INFORMATION))
     declare(kernel.ReadFile, BOOL, HANDLE, c_void_p, DWORD, P(DWORD), c_void_p)
+    declare(kernel.GetSystemDirectoryW, ctypes.c_uint, wintypes.LPWSTR, ctypes.c_uint)
+    try:
+        is_wow64: Any = kernel.IsWow64Process2
+        declare(is_wow64, BOOL, HANDLE, P(ctypes.c_ushort), P(ctypes.c_ushort))
+    except AttributeError:  # no such query on this build: the host refuses to read
+        is_wow64 = None
     declare(advapi.OpenProcessToken, BOOL, HANDLE, DWORD, P(HANDLE))
     declare(advapi.GetTokenInformation, BOOL, HANDLE, ctypes.c_int, c_void_p, DWORD, P(DWORD))
     declare(advapi.ConvertStringSidToSidW, BOOL, LPCWSTR, P(c_void_p))
@@ -858,6 +1012,11 @@ def _windows_api() -> Any:
     declare(secur.LsaEnumerateLogonSessions, LONG, P(ULONG), P(c_void_p))
     declare(secur.LsaGetLogonSessionData, LONG, P(LUID), P(c_void_p))
     declare(secur.LsaFreeReturnBuffer, LONG, c_void_p)
+    try:
+        apiquery: Any = ctypes.WinDLL("api-ms-win-core-apiquery-l2-1-0", use_last_error=True)
+        declare(apiquery.IsApiSetImplemented, BOOL, ctypes.c_char_p)
+    except (OSError, AttributeError):  # no query on this build: API sets read as unobserved
+        apiquery = None
 
     def error(code: int | None = None) -> OSError:
         return ctypes.WinError(ctypes.get_last_error() if code is None else code)
@@ -872,5 +1031,6 @@ def _windows_api() -> Any:
         POLICY_ACCOUNT_DOMAIN_INFO=POLICY_ACCOUNT_DOMAIN_INFO, USER_INFO_23=USER_INFO_23,
         BY_HANDLE_FILE_INFORMATION=BY_HANDLE_FILE_INFORMATION,
         INVALID_HANDLE_VALUE=c_void_p(-1).value, kernel=kernel, advapi=advapi, authz=authz,
-        wts=wts, net=net, secur=secur, error=error)
+        wts=wts, net=net, secur=secur, apiquery=apiquery, IsWow64Process2=is_wow64,
+        error=error)
     return _API

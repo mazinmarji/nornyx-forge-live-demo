@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-05T10:35:49Z",
-  "governed_input_digest": "sha256:1ab6ba1a613db843d403b783e73827445cc9b84b4df7d714546ee84e8ac17242",
+  "generated_at": "2026-12-05T14:42:42Z",
+  "governed_input_digest": "sha256:d7cbcf0a2817e7edfe35cc522aa05f79c06080907d4cd27e99e1bd36bf7f0878",
   "producer": "scripts/check_architecture.py",
   "report": {
     "checks": [
@@ -36,8 +36,11 @@
       "nornyx_forge.development_flow",
       "nornyx_forge.evidence",
       "nornyx_forge.executor_contract",
+      "nornyx_forge.executor_launch",
+      "nornyx_forge.executor_launcher",
       "nornyx_forge.executor_observer",
       "nornyx_forge.executor_preflight",
+      "nornyx_forge.executor_preflight_run",
       "nornyx_forge.experience",
       "nornyx_forge.experience_build",
       "nornyx_forge.experience_journey",
@@ -55,6 +58,7 @@
       "nornyx_forge.nornyx_runtime",
       "nornyx_forge.onboarding_app",
       "nornyx_forge.onboarding_serve",
+      "nornyx_forge.pe_imports",
       "nornyx_forge.plain_reasons",
       "nornyx_forge.policy",
       "nornyx_forge.produced_app_handoff",
@@ -88,8 +92,11 @@
       "module.control_plane_session",
       "module.evidence",
       "module.executor_contract",
+      "module.executor_launch",
+      "module.executor_launcher",
       "module.executor_observer",
       "module.executor_preflight",
+      "module.executor_preflight_run",
       "module.experience",
       "module.experience_build",
       "module.experience_journey",
@@ -108,6 +115,7 @@
       "module.nornyx_cli_adapter",
       "module.onboarding_app",
       "module.onboarding_serve",
+      "module.pe_imports",
       "module.persistence",
       "module.plain_reasons",
       "module.policy_adapter",
@@ -140,5 +148,5 @@
     "violations": []
   },
   "schema": "nornyx.forge.architecture_report.v1",
-  "subject_revision": "git:400707594a3ba0414ebcd38a42633af6b61ee33d"
+  "subject_revision": "git:abce63c338c949f45aaf94c24e35b36786d74407"
 }
