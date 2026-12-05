@@ -64,7 +64,8 @@ def contract_document() -> dict[str, Any]:
         "principals": [
             _principal("admin", "administrative", ADMIN),
             _principal("runner", "runner", RUNNER, member_of=[USERS],
-                       held=["SeBatchLogonRight"], absent=["SeInteractiveLogonRight"]),
+                       held=["SeBatchLogonRight"],
+                       absent=["SeDenyBatchLogonRight", "SeInteractiveLogonRight"]),
             _principal("sandbox_offline", "sandbox", SANDBOX_OFFLINE,
                        member_of=[USERS, SANDBOX_GROUP], held=DENIALS),
             _principal("sandbox_online", "sandbox", SANDBOX_ONLINE,
@@ -111,6 +112,9 @@ def contract():
     return load_contract(contract_document())
 
 
+#: The directories above the persistent objects, as the contract spells them.
+ANCESTORS = ("C:\\", "C:\\zf", "C:\\zf\\codex", "C:\\zf\\gate", "C:\\zf\\seeds")
+
 SIDS = {"admin": ADMIN, "runner": RUNNER, "sandbox_offline": SANDBOX_OFFLINE,
         "sandbox_online": SANDBOX_ONLINE, "sandbox_group": SANDBOX_GROUP}
 
@@ -155,4 +159,8 @@ def passing_observation() -> Observation:
             "run_home": ObjectFacts(exists=False),
         },
         services={SERVICE: False},
+        # Traversing and listing are not deleting: every principal may read
+        # and execute the directories above the objects, and no more.
+        ancestors={path: {sid: READ_EXECUTE for sid in SIDS.values() if sid != ADMIN}
+                   for path in ANCESTORS},
     )

@@ -20,6 +20,7 @@ import pytest
 from executor_fixtures import (
     ADMIN,
     ADMINISTRATORS,
+    ANCESTORS,
     CONTROL_ONLY,
     READ_EXECUTE,
     RUNNER,
@@ -78,6 +79,12 @@ def _access(obs: Observation, oid: str, sid: str, mask: int | None) -> Observati
     return _object(obs, oid, access=dict(obs.objects[oid].access, **{sid: mask}))
 
 
+def _ancestor(obs: Observation, path: str, sid: str, mask: int | None) -> Observation:
+    ancestors = dict(obs.ancestors)
+    ancestors[path] = dict(ancestors[path], **{sid: mask})
+    return dataclasses.replace(obs, ancestors=ancestors)
+
+
 def _launch(obs: Observation, **changes) -> Observation:
     return dataclasses.replace(obs, launch=dataclasses.replace(obs.launch, **changes))
 
@@ -112,6 +119,10 @@ DRIFTS: list[tuple[str, Drift, Code, str]] = [
      lambda o: _principal(o, SANDBOX_OFFLINE, rights=P.principals[SANDBOX_OFFLINE].rights
                           - {"SeDenyNetworkLogonRight"}),
      Code.RIGHT_MISSING, "principal sandbox_offline"),
+    ("runner denied the batch logon it needs",
+     lambda o: _principal(o, RUNNER, rights=P.principals[RUNNER].rights
+                          | {"SeDenyBatchLogonRight"}),
+     Code.RIGHT_FORBIDDEN, "principal runner"),
     ("runner may log on interactively",
      lambda o: _principal(o, RUNNER, rights=P.principals[RUNNER].rights
                           | {"SeInteractiveLogonRight"}),
@@ -152,6 +163,19 @@ DRIFTS: list[tuple[str, Drift, Code, str]] = [
     ("sandbox account can read the sealed seed",
      lambda o: _access(o, "seed_config", SANDBOX_OFFLINE, CONTROL_ONLY | 0x0001),
      Code.ACCESS_EXCESS, "object seed_config"),
+    # The seed's own mask is clean; its directory lets the runner delete it.
+    ("runner can delete the sealed seed through its directory",
+     lambda o: _ancestor(o, ANCESTORS[4], RUNNER, READ_EXECUTE | 0x0040),
+     Code.ANCESTOR_ACCESS, f"ancestor {ANCESTORS[4]}"),
+    ("sandbox account can rename the gate's directory",
+     lambda o: _ancestor(o, ANCESTORS[3], SANDBOX_ONLINE, READ_EXECUTE | 0x10000),
+     Code.ANCESTOR_ACCESS, f"ancestor {ANCESTORS[3]}"),
+    ("sandbox group can re-permission Forge's zone above the gate",
+     lambda o: _ancestor(o, ANCESTORS[1], SANDBOX_GROUP, READ_EXECUTE | 0x40000),
+     Code.ANCESTOR_ACCESS, f"ancestor {ANCESTORS[1]}"),
+    ("runner can take ownership of the drive root",
+     lambda o: _ancestor(o, ANCESTORS[0], RUNNER, READ_EXECUTE | 0x80000),
+     Code.ANCESTOR_ACCESS, f"ancestor {ANCESTORS[0]}"),
     ("a run home left from an earlier run", lambda o: _object(o, "run_home", exists=True),
      Code.RUN_STATE_PRESENT, "object run_home"),
     ("provisioning service installed",
@@ -196,6 +220,10 @@ def _unobserved_cases() -> list[tuple[str, Observation, str]]:
                           f"object {oid}"))
     cases.append(("service", dataclasses.replace(o, services={SERVICE: None}),
                   f"service {SERVICE}"))
+    for path in ANCESTORS:
+        for sid in (RUNNER, SANDBOX_OFFLINE, SANDBOX_ONLINE, SANDBOX_GROUP):
+            cases.append((f"ancestor {path} [{named[sid]}]", _ancestor(o, path, sid, None),
+                          f"ancestor {path}"))
     return cases
 
 
@@ -222,6 +250,18 @@ def test_a_principal_or_object_the_observer_omitted_is_not_observed() -> None:
         ("FACT_NOT_OBSERVED", "principal sandbox_online"),
         ("FACT_NOT_OBSERVED", f"service {SERVICE}"),
     ]
+
+
+def test_ancestors_the_observer_omitted_are_not_observed_for_any_principal() -> None:
+    report = evaluate(contract(), dataclasses.replace(passing_observation(), ancestors={}))
+    findings = [(f["code"], f["subject"]) for f in report["findings"]]
+    assert findings == [("FACT_NOT_OBSERVED", f"ancestor {path}")
+                        for path in ANCESTORS for _ in range(4)], findings
+
+
+def test_the_administrative_principal_may_hold_anything_on_an_ancestor() -> None:
+    o = _ancestor(passing_observation(), ANCESTORS[2], ADMIN, 0x1F01FF)
+    assert evaluate(contract(), o)["findings"] == []
 
 
 def test_an_empty_observation_passes_nothing() -> None:

@@ -82,25 +82,25 @@ approvals:
     accountable_authority: architecture_owner
     revision_binding:
       kind: git
-      revision: git:07520afe2cd749420c682cc9eaa0c39ac83e731c
+      revision: git:e3926659cc08d8b9b976631e38fe6691132202f2
       exact: true
     invalidation_conditions: [revision_change, scope_change]
     expires_at: null
 
 governance_evidence:
   schema: nornyx.governance_evidence.v1
-  subject_revision: git:07520afe2cd749420c682cc9eaa0c39ac83e731c
+  subject_revision: git:e3926659cc08d8b9b976631e38fe6691132202f2
   records:
     - id: architecture_conformance_report
       type: architecture_evidence
       schema_id: nornyx.architecture_evidence.v1
       producer: {id: tool:check_architecture, type: tool}
       artifact: evidence/architecture_conformance_report.json
-      content_hash: sha256:1323c2a5e9ab47884700519601f2517e4ee830f03b21edf66c715cf9814684c6
-      subject_revision: git:07520afe2cd749420c682cc9eaa0c39ac83e731c
+      content_hash: sha256:22ffeb3a55f462f813c846d0eece9876048e3507ef914bd391196ee27d309f7e
+      subject_revision: git:e3926659cc08d8b9b976631e38fe6691132202f2
       tool: {name: check_architecture, version: "0.3.0"}
-      generated_at: "2026-12-04T22:34:42Z"
-      expires_at: "2027-12-04T22:34:42Z"
+      generated_at: "2026-12-05T07:28:23Z"
+      expires_at: "2027-12-05T07:28:23Z"
       status: pass
       dependencies: []
     - id: independent_review_record
@@ -108,11 +108,11 @@ governance_evidence:
       schema_id: nornyx.governance_evidence.v1
       producer: {id: tool:in_session_inspectors, type: tool}
       artifact: evidence/architecture_independent_review.json
-      content_hash: sha256:82f42f49e54e6baf38db39a46bfb7581849a2d681a88cc467612b47d7ffcdf2e
-      subject_revision: git:07520afe2cd749420c682cc9eaa0c39ac83e731c
+      content_hash: sha256:70afe3ffb07f54b968cf965e16310474935120b2ac1457679a58a57a6ffaf0b2
+      subject_revision: git:e3926659cc08d8b9b976631e38fe6691132202f2
       tool: {name: in_session_inspectors, version: "0.3.0"}
-      generated_at: "2026-12-04T22:34:42Z"
-      expires_at: "2027-12-04T22:34:42Z"
+      generated_at: "2026-12-05T07:28:23Z"
+      expires_at: "2027-12-05T07:28:23Z"
       status: observed
       dependencies: []
     - id: exception_review_record
@@ -120,11 +120,11 @@ governance_evidence:
       schema_id: nornyx.governance_evidence.v1
       producer: {id: tool:forge_gates, type: tool}
       artifact: evidence/architecture_exception_review.json
-      content_hash: sha256:b48257f9fd94127cb3d5dffb5222e78fb55dc74cc570e62f649d2e56fe1cbe81
-      subject_revision: git:07520afe2cd749420c682cc9eaa0c39ac83e731c
+      content_hash: sha256:af0eb09f90427b9c86b6e032133b7ee97fd5e8efbd881bdfdef487b36f6bc6bf
+      subject_revision: git:e3926659cc08d8b9b976631e38fe6691132202f2
       tool: {name: forge_gates, version: "0.3.0"}
-      generated_at: "2026-12-04T22:34:42Z"
-      expires_at: "2027-12-04T22:34:42Z"
+      generated_at: "2026-12-05T07:28:23Z"
+      expires_at: "2027-12-05T07:28:23Z"
       status: pass
       dependencies: []
     - id: change_record
@@ -132,11 +132,11 @@ governance_evidence:
       schema_id: nornyx.governance_evidence.v1
       producer: {id: tool:forge_gates, type: tool}
       artifact: evidence/architecture_change_record.json
-      content_hash: sha256:7326531d34c736816fe900c7f17e155536efadf562d77c9e779b187187275d7e
-      subject_revision: git:07520afe2cd749420c682cc9eaa0c39ac83e731c
+      content_hash: sha256:1d76415b9bf1b1796d67bc6eeebbb3e28246ddc7ae155de7096e4db1fcd202e9
+      subject_revision: git:e3926659cc08d8b9b976631e38fe6691132202f2
       tool: {name: forge_gates, version: "0.3.0"}
-      generated_at: "2026-12-04T22:34:42Z"
-      expires_at: "2027-12-04T22:34:42Z"
+      generated_at: "2026-12-05T07:28:23Z"
+      expires_at: "2027-12-05T07:28:23Z"
       status: pass
       dependencies: [architecture_conformance_report]
     - id: evidence_manifest
@@ -144,11 +144,11 @@ governance_evidence:
       schema_id: nornyx.governance_evidence.v1
       producer: {id: tool:refresh_governance_evidence, type: tool}
       artifact: evidence/architecture_evidence_manifest.json
-      content_hash: sha256:c8087529febbfc26c00cb7a7a8a29e5c44a4d7054ff79466f7a157573a845ab9
-      subject_revision: git:07520afe2cd749420c682cc9eaa0c39ac83e731c
+      content_hash: sha256:20b787163ae800dd3544fabfbd9cc255c1061f2b07a417e66a03453a38e2debe
+      subject_revision: git:e3926659cc08d8b9b976631e38fe6691132202f2
       tool: {name: refresh_governance_evidence, version: "0.3.0"}
-      generated_at: "2026-12-04T22:34:42Z"
-      expires_at: "2027-12-04T22:34:42Z"
+      generated_at: "2026-12-05T07:28:23Z"
+      expires_at: "2027-12-05T07:28:23Z"
       status: pass
       dependencies: [architecture_conformance_report, exception_review_record, change_record]
 
@@ -160,13 +160,13 @@ governance_evidence:
         id: system:autonomous_demonstration
         type: system
       artifact: evidence/architecture_approval_record.json
-      content_hash: sha256:8ea80692ad0e80666996322929de13d4a1946fe4d6418816effc70f66f5f80d3
-      subject_revision: git:07520afe2cd749420c682cc9eaa0c39ac83e731c
+      content_hash: sha256:9da9073b1af237d48e9cc78b359e1cb15f6d5978d6df307247f077f0a66579b4
+      subject_revision: git:e3926659cc08d8b9b976631e38fe6691132202f2
       tool:
         name: refresh_governance_evidence
         version: 0.3.0
-      generated_at: "2026-12-04T22:34:42Z"
-      expires_at: "2027-12-04T22:34:42Z"
+      generated_at: "2026-12-05T07:28:23Z"
+      expires_at: "2027-12-05T07:28:23Z"
       status: observed
       dependencies: []
     # <<< managed:approval_record
@@ -205,7 +205,7 @@ changes:
       disjoint: true
     revision_binding:
       kind: git
-      revision: git:07520afe2cd749420c682cc9eaa0c39ac83e731c
+      revision: git:e3926659cc08d8b9b976631e38fe6691132202f2
       exact: true
       scope_hash: sha256:ab029a29f5f1e4876c22c29ae4579ce0360d30e648343ac52c5c2c4a804eb1ee
     approval_invalidated_on: [revision_change, scope_change]
@@ -414,7 +414,7 @@ exceptions:
 
 architecture:
   schema: nornyx.architecture.v1
-  subject_revision: git:07520afe2cd749420c682cc9eaa0c39ac83e731c
+  subject_revision: git:e3926659cc08d8b9b976631e38fe6691132202f2
   descriptions:
     - id: architecture.overview
       title: Nornyx Forge logical and security architecture
@@ -1377,9 +1377,9 @@ architecture_evidence:
     tool: scripts/check_architecture.py
     tool_version: "0.3.0"
     status: pass
-    subject_revision: git:07520afe2cd749420c682cc9eaa0c39ac83e731c
-    generated_at: "2026-12-04T22:34:42Z"
-    expires_at: "2027-12-04T22:34:42Z"
+    subject_revision: git:e3926659cc08d8b9b976631e38fe6691132202f2
+    generated_at: "2026-12-05T07:28:23Z"
+    expires_at: "2027-12-05T07:28:23Z"
     violations: []
     artifact: evidence/architecture_conformance_report.json
-    artifact_sha256: sha256:1323c2a5e9ab47884700519601f2517e4ee830f03b21edf66c715cf9814684c6
+    artifact_sha256: sha256:22ffeb3a55f462f813c846d0eece9876048e3507ef914bd391196ee27d309f7e

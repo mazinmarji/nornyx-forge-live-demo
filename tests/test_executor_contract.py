@@ -14,7 +14,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from executor_fixtures import ADMINISTRATORS, contract_document, gate_only_document
+from executor_fixtures import ADMINISTRATORS, ANCESTORS, contract_document, gate_only_document
 
 from nornyx_forge.executor_contract import (
     ContractRefused,
@@ -23,6 +23,7 @@ from nornyx_forge.executor_contract import (
     Role,
     Session,
     StateClass,
+    ancestors,
     canonical_json,
     load_contract,
 )
@@ -130,6 +131,12 @@ REFUSALS: list[tuple[str, Edit, str]] = [
     ("group required and forbidden",
      lambda d: _principal(d, "runner")["member_of"].append(ADMINISTRATORS),
      "is both a required and a forbidden group"),
+    ("runner without the batch denial named absent",
+     lambda d: _principal(d, "runner")["rights_absent"].remove("SeDenyBatchLogonRight"),
+     "holds SeBatchLogonRight, so must name SeDenyBatchLogonRight as absent"),
+    ("a held right without its denial named absent",
+     lambda d: _principal(d, "sandbox_online")["rights_held"].append("SeInteractiveLogonRight"),
+     "holds SeInteractiveLogonRight, so must name SeDenyInteractiveLogonRight"),
     ("runner without the batch right",
      lambda d: _principal(d, "runner").update(rights_held=[]),
      "a runner must hold SeBatchLogonRight"),
@@ -231,6 +238,28 @@ def test_a_gate_only_contract_may_not_carry_a_sandbox_principal() -> None:
         "rights_held": [], "rights_absent": []})
     with pytest.raises(ContractRefused, match="belongs only to Codex's elevated sandbox"):
         load_contract(doc)
+
+
+def test_the_ancestors_of_a_path_run_from_its_parent_to_its_drive_root() -> None:
+    b = "\\"
+    assert ancestors(f"C:{b}a{b}b{b}c.txt") == (f"C:{b}a{b}b", f"C:{b}a", f"C:{b}")
+    assert ancestors(f"D:{b}a") == (f"D:{b}",)
+    assert ancestors(f"C:{b}") == ()
+
+
+def test_every_directory_above_a_persistent_object_is_a_protected_ancestor() -> None:
+    c = load_contract(contract_document())
+    # The run home's own parents are not listed: a run object is judged by
+    # its absence, not by who could remove it.
+    assert c.protected_ancestors == ANCESTORS
+
+
+def test_one_ancestor_in_two_letter_cases_is_listed_once_as_first_spelled() -> None:
+    doc = contract_document()
+    _object(doc, "tools")["path"] = "C:\\ZF\\tools"
+    paths = load_contract(doc).protected_ancestors
+    assert [p.lower() for p in paths] == [p.lower() for p in ANCESTORS]
+    assert "C:\\zf" in paths and "C:\\ZF" not in paths
 
 
 def test_every_problem_is_reported_not_only_the_first() -> None:

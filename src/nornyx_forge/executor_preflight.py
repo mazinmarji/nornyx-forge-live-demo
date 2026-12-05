@@ -22,6 +22,12 @@ WHAT IS COMPARED:
   objects         each persistent object exists, is the kind named, has the
                   digest named, and grants each principal every right its
                   rule requires and none its rule forbids, by effective access;
+  ancestors       no directory above a persistent object grants a principal
+                  that is not administrative the right to delete it, delete
+                  its children, or change its permissions or owner, by
+                  effective access. An object's own mask says nothing about
+                  deleting it through its parent, so each directory above it
+                  is observed on its own;
   run state       no run object exists;
   services        no service the contract names as absent is present.
 
@@ -48,6 +54,7 @@ from typing import Any
 from nornyx_forge.executor_contract import (
     ACCESS_MASKS,
     ACCOUNT_ROLES,
+    ANCESTOR_FORBIDDEN_MASK,
     PERSISTENT,
     ExecutorContract,
     Kind,
@@ -75,6 +82,7 @@ class Code(str, Enum):
     DIGEST = "DIGEST"
     ACCESS_MISSING = "ACCESS_MISSING"
     ACCESS_EXCESS = "ACCESS_EXCESS"
+    ANCESTOR_ACCESS = "ANCESTOR_ACCESS"
     RUN_STATE_PRESENT = "RUN_STATE_PRESENT"
     SERVICE_PRESENT = "SERVICE_PRESENT"
 
@@ -115,6 +123,9 @@ class Observation:
     objects: Mapping[str, ObjectFacts] = field(default_factory=dict)
     #: Keyed by service name: whether it is present.
     services: Mapping[str, bool | None] = field(default_factory=dict)
+    #: Keyed by each of the contract's protected ancestors, as it spells them:
+    #: the effective access mask granted to each principal SID.
+    ancestors: Mapping[str, Mapping[str, int | None]] = field(default_factory=dict)
 
     def as_document(self) -> dict[str, Any]:
         def names(value: frozenset[str] | None) -> list[str] | None:
@@ -135,6 +146,10 @@ class Observation:
                 for oid, f in sorted(self.objects.items())
             },
             "services": dict(sorted(self.services.items())),
+            "ancestors": {
+                path: {sid: mask for sid, mask in sorted(masks.items())}
+                for path, masks in sorted(self.ancestors.items())
+            },
         }
 
 
@@ -169,6 +184,8 @@ def evaluate(contract: ExecutorContract, observation: Observation) -> dict[str, 
     for obj in contract.objects:
         facts = observation.objects.get(obj.id, ObjectFacts())
         _object(contract, obj, facts, f)
+    for path in contract.protected_ancestors:
+        _ancestor(contract, path, observation.ancestors.get(path, {}), f)
     for name in contract.services_absent:
         present = observation.services.get(name)
         if f.observed(present, f"service {name}", "whether it is present") and present:
@@ -266,6 +283,18 @@ def _object(contract: ExecutorContract, o: Any, facts: ObjectFacts, f: _Findings
         for name in sorted(rule.forbidden):
             if mask & ACCESS_MASKS[name][1]:
                 f.add(Code.ACCESS_EXCESS, subject, f"{rule.principal} has {name}")
+
+
+def _ancestor(contract: ExecutorContract, path: str, masks: Mapping[str, int | None],
+              f: _Findings) -> None:
+    subject = f"ancestor {path}"
+    for principal in contract.others:
+        mask = masks.get(principal.sid)
+        if not f.observed(mask, subject, f"the effective access of {principal.id}"):
+            continue
+        if mask & ANCESTOR_FORBIDDEN_MASK:
+            f.add(Code.ANCESTOR_ACCESS, subject,
+                  f"{principal.id} may delete, rename or re-permission what is under it")
 
 
 def report_bytes(report: Mapping[str, Any]) -> bytes:

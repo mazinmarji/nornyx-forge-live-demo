@@ -30,6 +30,9 @@ RULES A CONTRACT MUST MEET, beyond its shape:
   - sandbox principals and a sandbox group with Codex's elevated sandbox, and
     none with any other backend;
   - a runner holds the batch logon right, the one its logon uses;
+  - every logon right a principal must hold has its denial named as absent:
+    Windows gives a denial precedence, so a held right with its denial also
+    held is no right at all;
   - with the elevated sandbox, each sandbox account holds the four rights
     that deny network, remote-interactive, batch and service logon and is a
     member of the sandbox group, whose grants are what reach it; and the
@@ -45,6 +48,14 @@ RULES A CONTRACT MUST MEET, beyond its shape:
     neither digest nor rules, since it must not exist;
   - no proxy variable is among the run's environment names: a proxy in the
     environment is one way Codex rejects a sealed seed.
+
+A PERSISTENT OBJECT IS ALSO HELD BY THE DIRECTORIES ABOVE IT. Windows deletes
+or renames an object through its own DELETE right or through its parent's
+FILE_DELETE_CHILD, and renaming any directory above an object replaces what
+its path names. So every directory above a persistent object, up to its
+drive's root, is a protected ancestor: no principal but the administrative
+one may delete it, delete its children, or change its permissions or owner.
+`protected_ancestors` lists them; the preflight requires each one observed.
 
 The contract's digest is the SHA-256 of its canonical JSON. A preflight
 report binds it, so a report is about one contract and no other.
@@ -127,6 +138,10 @@ ACCESS_MASKS: Mapping[str, tuple[int, int]] = {
 #: administrative; a sealed object forbids reading as well.
 PERSISTENT_FORBIDS = frozenset({"write", "delete", "change_permissions", "take_ownership"})
 SEALED_FORBIDS = PERSISTENT_FORBIDS | {"read"}
+#: What every protected ancestor forbids every principal that is not
+#: administrative, as one any-bit mask: DELETE, FILE_DELETE_CHILD, WRITE_DAC
+#: and WRITE_OWNER.
+ANCESTOR_FORBIDDEN_MASK = 0x10000 | 0x0040 | 0x40000 | 0x80000
 
 LOGON_RIGHTS = frozenset({
     "SeBatchLogonRight",
@@ -141,6 +156,14 @@ LOGON_RIGHTS = frozenset({
     "SeDenyServiceLogonRight",
 })
 RUNNER_HOLDS = frozenset({"SeBatchLogonRight"})
+#: Each allow right and the denial that overrides it.
+DENIAL_OF: Mapping[str, str] = {
+    "SeBatchLogonRight": "SeDenyBatchLogonRight",
+    "SeInteractiveLogonRight": "SeDenyInteractiveLogonRight",
+    "SeNetworkLogonRight": "SeDenyNetworkLogonRight",
+    "SeRemoteInteractiveLogonRight": "SeDenyRemoteInteractiveLogonRight",
+    "SeServiceLogonRight": "SeDenyServiceLogonRight",
+}
 SANDBOX_DENIALS = frozenset({
     "SeDenyNetworkLogonRight",
     "SeDenyRemoteInteractiveLogonRight",
@@ -219,6 +242,30 @@ class ExecutorContract:
     @property
     def administrative(self) -> Principal:
         return next(p for p in self.principals if p.role is Role.ADMINISTRATIVE)
+
+    @property
+    def others(self) -> tuple[Principal, ...]:
+        """Every principal that is not the administrative one."""
+        return tuple(p for p in self.principals if p.role is not Role.ADMINISTRATIVE)
+
+    @property
+    def protected_ancestors(self) -> tuple[str, ...]:
+        """Every directory above a persistent object, up to its drive's root,
+        once each, compared without letter case, in the spelling first met."""
+        seen: dict[str, str] = {}
+        for o in self.objects:
+            if o.state in PERSISTENT:
+                for path in ancestors(o.path):
+                    seen.setdefault(path.lower(), path)
+        return tuple(sorted(seen.values(), key=str.lower))
+
+
+def ancestors(path: str) -> tuple[str, ...]:
+    """The directories above an admitted path, its parent first, ending at its
+    drive's root. A drive's root has none."""
+    parts = path[3:].split("\\") if len(path) > 3 else []
+    out = [path[:3] + "\\".join(parts[:n]) for n in range(len(parts) - 1, 0, -1)]
+    return tuple(out) + ((path[:3],) if parts else ())
 
 
 def canonical_json(document: Any) -> bytes:
@@ -472,6 +519,10 @@ def _rules(r: _Reader, principals: tuple[Principal, ...], objects: tuple[Executo
             r.fail(where, f"{both} is both a required and a forbidden group")
         for both in sorted(p.rights_held & p.rights_absent):
             r.fail(where, f"{both} is both held and absent")
+        for right in sorted(p.rights_held & set(DENIAL_OF)):
+            if DENIAL_OF[right] not in p.rights_absent:
+                r.fail(where, f"holds {right}, so must name {DENIAL_OF[right]} as absent: "
+                              "a denial overrides the right")
         if p.role is Role.ADMINISTRATIVE:
             continue
         if ADMINISTRATORS_SID not in p.not_member_of:

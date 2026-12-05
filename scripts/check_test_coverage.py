@@ -1575,14 +1575,16 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # the observer did not record. Floor at band(48) = 44.
     "tests/test_governed_run_acceptance.py": 44,
     # The executor contract's shape, its rules each refusing on its own with
-    # its reason, every reason reported, and its digest, 62 collected, floor
-    # at band(62) = 56.
-    "tests/test_executor_contract.py": 56,
+    # its reason, every reason reported, its digest, and the protected
+    # ancestors of its persistent objects, 67 collected, floor at
+    # band(67) = 61.
+    "tests/test_executor_contract.py": 61,
     # The preflight's comparison: a matching host passes, each pinned input
     # changed in turn refuses with its own code, every fact unobserved in
-    # turn refuses, effective access read by mask, and a report read back
-    # only with its bound digest, 107 collected, floor at band(107) = 97.
-    "tests/test_executor_preflight.py": 97,
+    # turn refuses, effective access read by mask on each object and on each
+    # directory above it, and a report read back only with its bound digest,
+    # 134 collected, floor at band(134) = 121.
+    "tests/test_executor_preflight.py": 121,
 }
 
 # Raised again, from 1120, when round-3 remediation took the suite to 1255 and
@@ -2796,14 +2798,23 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # and the 10 the new modules sit above their bands. NO SKIP IS ADDED, and
 # neither module joins a platform job.
 #
+# Their review round adds a held right's denial and the protected
+# ancestors: tests/test_executor_contract.py 62 -> 67 (floor band(67) = 61)
+# and tests/test_executor_preflight.py 107 -> 134 (floor band(134) = 121),
+# re-measured from a fresh collection. 7606 collect across 157 modules; the
+# module-floor sum rises by 29 to 6922 and the aggregate follows to 6930,
+# keeping the same 8 above it; band(n) 6817 -> 6846, the room below what
+# collects 673 -> 676, and the slack the bands grant 681 -> 684, the
+# modules now 6 and 13 above their bands. NO SKIP IS ADDED.
+#
 # (rows below):
 #
-#     collected across tests/     7574   (157 modules)
-#     sum of the module floors    6893
-#     band(7574) = ceil(0.9*n)    6817
-#     MINIMUM_COLLECTED           6901
+#     collected across tests/     7606   (157 modules)
+#     sum of the module floors    6922
+#     band(7606) = ceil(0.9*n)    6846
+#     MINIMUM_COLLECTED           6930
 #     above the module sum          8
-#     below what collects         673
+#     below what collects         676
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3025,7 +3036,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 681 in total, and the aggregate refuses
+# per-module bands already grant 684 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3294,7 +3305,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 6901
+MINIMUM_COLLECTED = 6930
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
