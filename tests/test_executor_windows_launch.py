@@ -27,7 +27,7 @@ from pathlib import Path
 import pytest
 
 from nornyx_forge import executor_stub
-from nornyx_forge.executor_contract import load_contract
+from nornyx_forge.executor_contract import ADMINISTRATORS_SID, load_contract
 from nornyx_forge.executor_launch import (
     BATCH_LOGON_SID,
     INTERACTIVE_LOGON_SID,
@@ -41,6 +41,7 @@ from nornyx_forge.executor_windows_launch import (
     INTERACTIVE_STATION,
     Logon,
     WindowsLaunchPlatform,
+    _token_bytes,
     check_token_command_line,
     grant_sddl,
     token_facts_of,
@@ -168,8 +169,15 @@ def test_the_temporary_account_is_refused_off_a_hosted_runner(monkeypatch):
 class OwnUser(WindowsLaunchPlatform):
     """The real platform with the logon, the token and the profile stood in
     for: the process starts as this process's own user, by CreateProcessW.
-    The token facts are this process's own, read for real, with the logon
-    type made a batch logon's so the plan's judgement admits it."""
+
+    The token is not what these tests judge. The process starts with this
+    process's own token whatever the facts say, and the judgement is tested
+    in tests/test_executor_launch.py and, on a real batch token, by the
+    temporary-account test below. So the facts are this process's own user,
+    logon SID and groups, read for real, with what the judgement refuses
+    taken out: the interactive logon is made a batch logon, Administrators
+    is dropped (a hosted runner's user has it enabled; a workstation's
+    unelevated user has it deny-only), and the elevation is reported off."""
 
     def logon(self, account, password):
         return Logon(None)
@@ -183,7 +191,7 @@ class OwnUser(WindowsLaunchPlatform):
             facts = token_facts_of(token)
         finally:
             w.kernel.CloseHandle(token)
-        groups = (facts.groups - {INTERACTIVE_LOGON_SID}) | {BATCH_LOGON_SID}
+        groups = (facts.groups - {INTERACTIVE_LOGON_SID, ADMINISTRATORS_SID}) | {BATCH_LOGON_SID}
         return TokenFacts(facts.user_sid, facts.logon_sid, groups, False)
 
     def load_profile(self, logon, account):
@@ -341,6 +349,56 @@ def _grant(path: Path, sid: str) -> None:
                    capture_output=True)
 
 
+class _Recorded(WindowsLaunchPlatform):
+    """The real platform, keeping the logon session id of each logon it
+    makes, so a logon session left behind can be told apart from the run's."""
+
+    def __init__(self):
+        super().__init__()
+        self.logon_ids: list[str] = []
+
+    def logon(self, account, password):
+        made = super().logon(account, password)
+        statistics = _token_bytes(self._w, made.token, 10)  # TokenStatistics
+        luid = self._w.LUID.from_buffer_copy(statistics, 8)  # its AuthenticationId
+        self.logon_ids.append(f"{luid.HighPart & 0xFFFFFFFF:08x}:{luid.LowPart:08x}")
+        return made
+
+
+def _account_sessions(host, sid: str) -> list[dict]:
+    """Each logon session the account still has: its id, logon type and
+    authentication package. Read only to say what was left behind."""
+    w = host._w
+    count, luids = w.ULONG(), w.c_void_p()
+    if w.secur.LsaEnumerateLogonSessions(w.ctypes.byref(count), w.ctypes.byref(luids)):
+        return [{"unreadable": True}]
+    found = []
+    try:
+        listed = w.ctypes.cast(luids, w.ctypes.POINTER(w.LUID))
+        for i in range(count.value):
+            data = w.c_void_p()
+            if w.secur.LsaGetLogonSessionData(w.ctypes.byref(listed[i]), w.ctypes.byref(data)):
+                continue
+            try:
+                session = w.ctypes.cast(data,
+                                        w.ctypes.POINTER(w.SECURITY_LOGON_SESSION_DATA))[0]
+                if session.Sid and host._sid_string(session.Sid) == sid:
+                    found.append({
+                        "logon_id": f"{session.LogonId.HighPart & 0xFFFFFFFF:08x}:"
+                                    f"{session.LogonId.LowPart:08x}",
+                        "logon_type": session.LogonType,
+                        "package": host._text(session.AuthenticationPackage)})
+            finally:
+                w.secur.LsaFreeReturnBuffer(data)
+    finally:
+        w.secur.LsaFreeReturnBuffer(luids)
+    return found
+
+
+def _tail(output: bytes | None, keep: int = 2000) -> str | None:
+    return None if output is None else output.decode("utf-8", "replace")[-keep:]
+
+
 def _gone(read, timeout: float = 15.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -365,8 +423,9 @@ def test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing(tmp_path, reco
             run_dir.mkdir()
             _grant(run_dir, account.sid)
             plan = _plan(_contract(account.sid, run_dir, policy), run_dir, f"acct-{n}")
+            platform = _Recorded()
             record = launch(plan, account=account.name, password=Secret(account.password),
-                            platform=WindowsLaunchPlatform())
+                            platform=platform)
             document = record.as_document()
             text = json.dumps(document)
             assert KEY not in text and account.password not in text
@@ -377,6 +436,8 @@ def test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing(tmp_path, reco
                         lambda: account.sid in host.logon_session_users()),
                     "profile": not _gone(lambda: host.profile_present(account.sid)),
                 }
+                sessions_left = (_account_sessions(host, account.sid)
+                                 if leftovers["logon_session"] else [])
             cells[policy] = {"outcome": document["outcome"],
                              "exit_code": record.exit_code,
                              "failed_step": next((s.as_document() for s in record.steps
@@ -384,9 +445,17 @@ def test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing(tmp_path, reco
                              "problems": document["problems"],
                              "teardown_complete": record.teardown_complete,
                              "leftovers": leftovers,
+                             "run_logon_ids": platform.logon_ids,
+                             "sessions_left": sessions_left,
                              "stub": json.loads(record.stdout) if record.exit_code == 0
-                             and record.stdout else None}
+                             and record.stdout else None,
+                             # What a process that did not report said, so
+                             # a failure names its cause. The launcher has
+                             # already withheld output that holds a secret.
+                             "stdout_tail": _tail(record.stdout) if record.exit_code else None,
+                             "stderr_tail": _tail(record.stderr) if record.exit_code else None}
     matrix = json.dumps(cells, indent=1, sort_keys=True)
+    assert KEY not in matrix and account.password not in matrix
     record_property("launch_matrix", matrix)
     for policy, cell in cells.items():
         assert cell["problems"] == [], matrix

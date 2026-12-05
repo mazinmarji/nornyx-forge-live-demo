@@ -1741,6 +1741,9 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
     # rows is written here: it said seven while the table held ten, in the
     # block whose subject is stale prose beside a live constant.
     "tests/test_attack_classes.py::test_reverting_one_fix_reddens_its_own_specimen": 1,
+    # THREE: the desktop-policy test runs once per policy, and off Windows
+    # every policy skips. A fourth policy would be a diff here.
+    "tests/test_executor_windows_launch.py::test_windows_the_stub_starts_in_its_job_under_each_desktop_policy": 3,
     # ONE CASE PER DECLARED PROVIDER, off Windows. The journey-to-the-boundary
     # proof runs a real runtime once for each provider PROVIDERS declares; a
     # third provider would be a diff here as well as in the contract.
