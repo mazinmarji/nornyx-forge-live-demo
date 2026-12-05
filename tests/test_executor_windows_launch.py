@@ -1,0 +1,396 @@
+"""The Windows launch platform, on the system it calls.
+
+Three groups:
+  - every platform: what needs no Windows call (the DACL text, the stub's own
+    report of names and secrets, the platform refusing off Windows);
+  - Windows, as this process's own user: the real desktop, job, pipes,
+    suspended start, wait, timeout and teardown, through `launch`, with only
+    the logon, the token and the profile stood in for. No privilege needed;
+  - Windows, as a temporary local account made for the test: the real batch
+    logon, token, profile, desktop and start, for every desktop policy, and
+    nothing of the account left afterwards. Only a GitHub-hosted runner job
+    that asks for it makes the account (`tests/windows_temporary_account.py`).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import time
+from contextlib import redirect_stdout
+from pathlib import Path
+
+import pytest
+
+from nornyx_forge import executor_stub
+from nornyx_forge.executor_contract import load_contract
+from nornyx_forge.executor_launch import (
+    BATCH_LOGON_SID,
+    INTERACTIVE_LOGON_SID,
+    Secret,
+    TokenFacts,
+    plan_launch,
+)
+from nornyx_forge.executor_launcher import Outcome, launch
+from nornyx_forge.executor_windows_launch import (
+    INTERACTIVE_STATION,
+    Logon,
+    WindowsLaunchPlatform,
+    grant_sddl,
+    token_facts_of,
+)
+from tests.executor_fixtures import gate_only_document
+from tests.windows_temporary_account import refusal, temporary_account
+
+WINDOWS = sys.platform == "win32"
+on_windows = pytest.mark.skipif(not WINDOWS, reason="Windows is the subject")
+KEY = "sk-synthetic-windows-launch-0123456789"
+POLICIES = ["null", "private_station", "per_run_desktop_in_interactive_station"]
+STUB_SOURCE = Path(executor_stub.__file__).read_text(encoding="utf-8")
+
+
+def _interpreter() -> str:
+    """The interpreter itself, not a virtual environment's launcher, so that
+    the process the job holds is the one that runs the script."""
+    return getattr(sys, "_base_executable", None) or sys.executable
+
+
+#: The names this environment adds to the contract's: the key, and
+#: SystemDrive, through which Windows expands the ProgramData known folder's
+#: stored location. Without it, that folder does not resolve (measured below;
+#: ALLUSERSPROFILE and ProgramData themselves do not stand in for it).
+ADDED_NAMES = ("PROVIDER_KEY", "SystemDrive")
+
+
+def _contract(runner_sid: str, run_dir: Path, policy: str, added=ADDED_NAMES):
+    doc = gate_only_document()
+    doc["desktop_policy"] = policy
+    exe = _interpreter()
+    for p in doc["principals"]:
+        if p["id"] == "runner":
+            p["sid"] = runner_sid
+    for o in doc["objects"]:
+        if o["id"] == "provider":
+            o["path"] = exe
+            o["sha256"] = hashlib.sha256(Path(exe).read_bytes()).hexdigest()
+        if o["id"] == "run_home":
+            o["path"] = str(run_dir)
+    doc["environment"]["names"].extend(added)
+    return load_contract(doc)
+
+
+def _environment(run_dir: Path, added=ADDED_NAMES) -> dict:
+    system_root = os.environ.get("SystemRoot", "C:\\Windows")
+    env = {"PATH": f"{system_root}\\System32", "ProgramData": "C:\\ProgramData",
+           "SystemRoot": system_root, "TEMP": str(run_dir), "TMP": str(run_dir),
+           "USERPROFILE": str(run_dir), "PROVIDER_KEY": Secret(KEY),
+           "SystemDrive": system_root[:2]}
+    return {n: v for n, v in env.items() if n in added or n not in ADDED_NAMES}
+
+
+def _plan(contract, run_dir: Path, run_id: str, script: str | None = None, timeout: int = 60,
+          added=ADDED_NAMES):
+    args = (["-I", "-S", "-c", STUB_SOURCE, "PROVIDER_KEY"] if script is None
+            else ["-I", "-S", "-c", script])
+    return plan_launch(contract, run_id=run_id, runner="runner", image="provider",
+                       arguments=args, working_directory="run_home",
+                       environment=_environment(run_dir, added), timeout_seconds=timeout)
+
+
+# --- every platform ---------------------------------------------------------------
+
+def test_a_created_objects_dacl_grants_the_logon_sid_alone():
+    assert grant_sddl("S-1-5-5-0-42", 0x37F) == "D:P(A;;0x37f;;;S-1-5-5-0-42)"
+
+
+def test_the_platform_exists_only_on_windows():
+    if WINDOWS:
+        WindowsLaunchPlatform()
+    else:
+        with pytest.raises(OSError, match="Windows hosts only"):
+            WindowsLaunchPlatform()
+
+
+def test_the_stub_reports_names_and_never_a_value(monkeypatch):
+    monkeypatch.setenv("PROVIDER_KEY", KEY)
+    out = io.StringIO()
+    with redirect_stdout(out):
+        assert executor_stub.main(["PROVIDER_KEY", "ABSENT_NAME"]) == 0
+    assert KEY not in out.getvalue()
+    report = json.loads(out.getvalue())
+    assert report["secrets"] == {"PROVIDER_KEY": {"set": True, "length": len(KEY)},
+                                 "ABSENT_NAME": {"set": False, "length": 0}}
+    assert "PROVIDER_KEY" in {n.upper() for n in report["environment"]}
+
+
+def test_the_stub_imports_the_standard_library_alone():
+    """It is run from its source text, where nothing of this package exists."""
+    import ast  # noqa: PLC0415
+
+    roots = set()
+    for node in ast.walk(ast.parse(STUB_SOURCE)):
+        if isinstance(node, ast.Import):
+            roots |= {alias.name.split(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            roots.add((node.module or "").split(".")[0])
+    assert roots == {"__future__", "ctypes", "json", "os", "sys"}
+
+
+def test_the_temporary_account_is_refused_off_a_hosted_runner(monkeypatch):
+    monkeypatch.delenv("NORNYX_FORGE_TEMPORARY_ACCOUNT_TESTS", raising=False)
+    assert refusal() is not None
+    with pytest.raises(RuntimeError):
+        with temporary_account():
+            pass  # pragma: no cover - never reached
+
+
+# --- Windows, as this process's own user -----------------------------------------
+
+class OwnUser(WindowsLaunchPlatform):
+    """The real platform with the logon, the token and the profile stood in
+    for: the process starts as this process's own user, by CreateProcessW.
+    The token facts are this process's own, read for real, with the logon
+    type made a batch logon's so the plan's judgement admits it."""
+
+    def logon(self, account, password):
+        return Logon(None)
+
+    def token_facts(self, logon):
+        w = self._w
+        token = w.HANDLE()
+        assert w.advapi.OpenProcessToken(w.kernel.GetCurrentProcess(), 0x0008,
+                                         w.ctypes.byref(token))
+        try:
+            facts = token_facts_of(token)
+        finally:
+            w.kernel.CloseHandle(token)
+        groups = (facts.groups - {INTERACTIVE_LOGON_SID}) | {BATCH_LOGON_SID}
+        return TokenFacts(facts.user_sid, facts.logon_sid, groups, False)
+
+    def load_profile(self, logon, account):
+        return None
+
+    def unload_profile(self, logon, profile):
+        pass
+
+    def delete_profile(self, user_sid):
+        pass
+
+    def close_logon(self, logon):
+        pass
+
+    def create_suspended(self, logon, plan, desktop, environment_block):
+        return self._create(None, plan, desktop, environment_block)
+
+
+def _own_sid() -> str:
+    return OwnUser().token_facts(None).user_sid
+
+
+def _alive(pid: int) -> bool:
+    import ctypes  # noqa: PLC0415
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        return False
+    try:
+        return kernel.WaitForSingleObject(ctypes.c_void_p(handle), 0) != 0
+    finally:
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+
+
+def _run_own(tmp_path, policy="null", run_id="own", added=ADDED_NAMES, **kwargs):
+    contract = _contract(_own_sid(), tmp_path, policy, added)
+    plan = _plan(contract, tmp_path, run_id, added=added, **kwargs)
+    return launch(plan, account="unused", password=Secret("unused"), platform=OwnUser())
+
+
+def _own_station() -> str | None:
+    """The name of this process's own window station."""
+    w = WindowsLaunchPlatform()._w
+    ctypes = w.ctypes
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetUserObjectInformationW.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                                 w.DWORD, ctypes.POINTER(w.DWORD)]
+    name, needed = ctypes.create_unicode_buffer(256), w.DWORD()
+    if not user32.GetUserObjectInformationW(w.user32.GetProcessWindowStation(), 2, name,
+                                            ctypes.sizeof(name), ctypes.byref(needed)):
+        return None
+    return name.value
+
+
+def _must_start(policy: str) -> bool:
+    """Whether this context must be able to start the process under `policy`.
+
+    Measured, not assumed. The null policy inherits a desktop this process
+    already uses. A desktop in the interactive station is required where this
+    process is itself in that station. Making a window station is refused to
+    some callers whatever its DACL (measured on a workstation, inside an
+    application's job, as ERROR_ACCESS_DENIED from CreateWindowStationW), so
+    the private station must start or be refused at the desktop step alone."""
+    if policy == "null":
+        return True
+    if policy == "per_run_desktop_in_interactive_station":
+        return _own_station() == INTERACTIVE_STATION
+    return False
+
+
+@on_windows
+@pytest.mark.parametrize("policy", POLICIES)
+def test_windows_the_stub_starts_in_its_job_under_each_desktop_policy(tmp_path, policy,
+                                                                     record_property):
+    record = _run_own(tmp_path, policy, run_id=f"own-{POLICIES.index(policy)}")
+    document = json.dumps(record.as_document())
+    record_property("launch_cell", document)
+    assert KEY not in document
+    assert record.teardown_complete, document
+    if not _must_start(policy) and record.outcome is Outcome.FAILED:
+        # Refused where the run's desktop is made, and nothing else held.
+        assert [s.name for s in record.steps if not s.ok] == ["open_desktop"], document
+        assert "create_suspended" not in [s.name for s in record.steps], document
+        return
+    assert record.outcome is Outcome.EXITED and record.exit_code == 0, document
+    report = json.loads(record.stdout)
+    names = {n.upper() for n in report["environment"]}
+    # Exactly the contract's names, and nothing of this process's environment.
+    assert names == {"PATH", "PROGRAMDATA", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE",
+                     "PROVIDER_KEY", "SYSTEMDRIVE"}, report["environment"]
+    assert report["secrets"]["PROVIDER_KEY"] == {"set": True, "length": len(KEY)}
+    assert report["user32"] == "loaded" and report["ole32"] == "initialised", report
+    assert report["program_data"].lower().endswith("programdata"), report
+    expected = {"null": None, "private_station": ("nornyx-run-own-1", "Default"),
+                "per_run_desktop_in_interactive_station": (INTERACTIVE_STATION,
+                                                           "nornyx-run-own-2")}[policy]
+    if expected is not None:
+        assert (report["station"], report["desktop"]) == expected, report
+    if policy == "private_station":
+        # The station the run made is gone with its last handle.
+        w = WindowsLaunchPlatform()._w
+        assert not w.user32.OpenWindowStationW("nornyx-run-own-1", False, 0x0002)
+
+
+@on_windows
+def test_windows_program_data_does_not_resolve_without_systemdrive(tmp_path):
+    """Environment sufficiency, measured: with the contract's other names and
+    not SystemDrive, the ProgramData known folder is not found, though
+    ProgramData itself is set."""
+    record = _run_own(tmp_path, added=("PROVIDER_KEY",))
+    assert record.outcome is Outcome.EXITED and record.exit_code == 0
+    report = json.loads(record.stdout)
+    assert "SYSTEMDRIVE" not in {n.upper() for n in report["environment"]}
+    assert "PROGRAMDATA" in {n.upper() for n in report["environment"]}
+    assert report["program_data"] == "HRESULT 0x80070003", report
+
+
+@on_windows
+def test_windows_a_run_past_its_timeout_is_ended_with_its_job(tmp_path):
+    script = "import os, time; print(os.getpid(), flush=True); time.sleep(120)"
+    started = time.monotonic()
+    record = _run_own(tmp_path, script=script, timeout=2)
+    assert record.outcome is Outcome.TIMED_OUT and record.exit_code is None
+    assert time.monotonic() - started < 60
+    assert record.teardown_complete
+    assert not _alive(int(record.stdout.split()[0]))
+
+
+@on_windows
+def test_windows_the_job_ends_a_descendant_the_process_left_running(tmp_path):
+    script = ("import subprocess, sys; "
+              "child = subprocess.Popen([sys.executable, '-I', '-S', '-c', "
+              "'import time; time.sleep(120)']); print(child.pid, flush=True)")
+    record = _run_own(tmp_path, script=script)
+    assert record.outcome is Outcome.EXITED and record.exit_code == 0, record.as_document()
+    child = int(record.stdout.split()[0])
+    assert not _alive(child)
+
+
+@on_windows
+def test_windows_output_holding_the_key_is_withheld(tmp_path):
+    script = "import os; print(os.environ['PROVIDER_KEY'])"
+    record = _run_own(tmp_path, script=script)
+    assert record.outcome is Outcome.EXITED
+    assert record.disclosed == ("PROVIDER_KEY",) and record.stdout is None
+    assert KEY not in json.dumps(record.as_document())
+
+
+# --- Windows, as a temporary local account ---------------------------------------
+
+def _grant(path: Path, sid: str) -> None:
+    subprocess.run(["icacls", str(path), "/grant", f"*{sid}:(OI)(CI)F"], check=True,
+                   capture_output=True)
+
+
+def _gone(read, timeout: float = 15.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not read():
+            return True
+        time.sleep(0.5)
+    return not read()
+
+
+@pytest.mark.skipif(refusal() is not None, reason=refusal() or "")
+def test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing(tmp_path, record_property):
+    """Every desktop policy, as a temporary account with the batch right only.
+    Each cell's outcome is recorded; every cell must tear down completely and
+    leave no process, logon session or profile of the account; and at least
+    one cell must start the stub and see the account's batch token."""
+    from nornyx_forge.executor_observer import windows_host  # noqa: PLC0415
+
+    cells = {}
+    with temporary_account() as account:
+        for n, policy in enumerate(POLICIES):
+            run_dir = tmp_path / f"cell{n}"
+            run_dir.mkdir()
+            _grant(run_dir, account.sid)
+            plan = _plan(_contract(account.sid, run_dir, policy), run_dir, f"acct-{n}")
+            record = launch(plan, account=account.name, password=Secret(account.password),
+                            platform=WindowsLaunchPlatform())
+            document = record.as_document()
+            text = json.dumps(document)
+            assert KEY not in text and account.password not in text
+            with windows_host() as host:
+                leftovers = {
+                    "process": not _gone(lambda: account.sid in host.processes().owners),
+                    "logon_session": not _gone(
+                        lambda: account.sid in host.logon_session_users()),
+                    "profile": not _gone(lambda: host.profile_present(account.sid)),
+                }
+            cells[policy] = {"outcome": document["outcome"],
+                             "exit_code": record.exit_code,
+                             "failed_step": next((s.as_document() for s in record.steps
+                                                  if not s.ok), None),
+                             "problems": document["problems"],
+                             "teardown_complete": record.teardown_complete,
+                             "leftovers": leftovers,
+                             "stub": json.loads(record.stdout) if record.exit_code == 0
+                             and record.stdout else None}
+    matrix = json.dumps(cells, indent=1, sort_keys=True)
+    record_property("launch_matrix", matrix)
+    for policy, cell in cells.items():
+        assert cell["problems"] == [], matrix
+        assert cell["teardown_complete"], matrix
+        assert not any(cell["leftovers"].values()), matrix
+    passed = [p for p, c in cells.items()
+              if c["stub"] and c["stub"].get("token", {}).get("user") == account.sid
+              and BATCH_LOGON_SID in c["stub"]["token"]["groups"]
+              and not c["stub"]["token"]["elevated"]
+              and c["stub"]["user32"] == "loaded" and c["stub"]["ole32"] == "initialised"]
+    assert passed, matrix
+
+
+@pytest.mark.skipif(refusal() is not None, reason=refusal() or "")
+def test_windows_a_wrong_password_fails_at_the_logon_and_holds_nothing(tmp_path):
+    with temporary_account() as account:
+        plan = _plan(_contract(account.sid, tmp_path, "null"), tmp_path, "acct-bad")
+        record = launch(plan, account=account.name, password=Secret("not-the-password-1A!"),
+                        platform=WindowsLaunchPlatform())
+    assert record.outcome is Outcome.FAILED
+    assert [s.name for s in record.steps] == ["logon"]
+    assert record.teardown == ()

@@ -45,6 +45,23 @@ _OBSERVER_ON_WINDOWS = (
     ' as which token, and every failed read becoming an unobserved fact -- runs on every plat'
     'form through a scripted host in the same module.'
 )
+_LAUNCH_ON_WINDOWS = (
+    "Windows is the SUBJECT of all five: they start a real process through the Windows "
+    "launch platform -- a real job, real pipes, a real desktop under each policy, a real "
+    "suspended start, wait, timeout and teardown -- as this process's own user, which needs "
+    "no privilege. None of these interfaces exists off Windows. The property is not "
+    "weakened: the windows-runtime CI job runs tests/test_executor_windows_launch.py and "
+    "refuses a skip, and the launcher's order and teardown run on every platform against a "
+    "recording platform in tests/test_executor_launcher.py."
+)
+_TEMPORARY_ACCOUNT = (
+    "Both make a temporary local account with the batch logon right, which only a "
+    "GitHub-hosted runner job that sets NORNYX_FORGE_TEMPORARY_ACCOUNT_TESTS=1, with an "
+    "elevated token, may do; anywhere else nothing is made and both skip. The property is "
+    "not weakened: the windows-runtime CI job sets that variable, runs "
+    "tests/test_executor_windows_launch.py and refuses a skip, so the real batch logon, "
+    "token, profile, desktop and start run there, under every desktop policy."
+)
 _IMAGES_ON_WINDOWS = (
     "Windows is the SUBJECT of all three: they read the import tables of this interpreter's "
     "own executable, runtime library and extension modules, and of the system's kernel32 and "
@@ -355,6 +372,23 @@ EXPECTED_SKIPS = {
         _IMAGES_ON_WINDOWS,
     "tests/test_pe_imports.py::test_windows_every_extension_module_of_this_interpreter_is_read":
         _IMAGES_ON_WINDOWS,
+    # The Windows launch platform as this process's own user, and as a
+    # temporary account. The windows-runtime CI job runs
+    # tests/test_executor_windows_launch.py and refuses a skip.
+    "tests/test_executor_windows_launch.py::test_windows_the_stub_starts_in_its_job_under_each_desktop_policy":
+        _LAUNCH_ON_WINDOWS,
+    "tests/test_executor_windows_launch.py::test_windows_program_data_does_not_resolve_without_systemdrive":
+        _LAUNCH_ON_WINDOWS,
+    "tests/test_executor_windows_launch.py::test_windows_a_run_past_its_timeout_is_ended_with_its_job":
+        _LAUNCH_ON_WINDOWS,
+    "tests/test_executor_windows_launch.py::test_windows_the_job_ends_a_descendant_the_process_left_running":
+        _LAUNCH_ON_WINDOWS,
+    "tests/test_executor_windows_launch.py::test_windows_output_holding_the_key_is_withheld":
+        _LAUNCH_ON_WINDOWS,
+    "tests/test_executor_windows_launch.py::test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing":
+        _TEMPORARY_ACCOUNT,
+    "tests/test_executor_windows_launch.py::test_windows_a_wrong_password_fails_at_the_logon_and_holds_nothing":
+        _TEMPORARY_ACCOUNT,
 }
 
 
@@ -1653,6 +1687,11 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # order, teardown of exactly what exists on every path, and where the
     # secrets go. 39 collected, floor at band(39) = 36; nothing in it skips.
     "tests/test_executor_launcher.py": 36,
+    # The Windows launch platform: the stub's own report and its imports, and
+    # the platform refusing off Windows, on every platform; five tests that
+    # start real processes as this process's own user, and two as a temporary
+    # account, declared skips elsewhere. 14 collected, floor at band(14) = 13.
+    "tests/test_executor_windows_launch.py": 13,
 }
 
 # Raised again, from 1120, when round-3 remediation took the suite to 1255 and
@@ -2958,14 +2997,24 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # this host's own parse of a command line, sits inside a test that runs on
 # every platform.
 #
+# THE WINDOWS LAUNCH PLATFORM ADDS ONE MODULE, measured from a fresh
+# collection of this tree: tests/test_executor_windows_launch.py, 14
+# collected, floor band(14) = 13. 7950 collect across 163 modules; the
+# module-floor sum rises by 13 to 7235 and the aggregate follows to 7243,
+# keeping the same 8 above it; band(n) 7143 -> 7155, the room below what
+# collects 706 -> 707, and the slack the bands grant 714 -> 715. SEVEN SKIPS
+# ARE DECLARED, nine skipped cases with the policy test's three: five start
+# real processes on Windows, and two need a temporary account that only the
+# windows-runtime job makes. That job runs the module and refuses a skip.
+#
 # (rows below):
 #
-#     collected across tests/     7936   (162 modules)
-#     sum of the module floors    7222
-#     band(7936) = ceil(0.9*n)    7143
-#     MINIMUM_COLLECTED           7230
+#     collected across tests/     7950   (163 modules)
+#     sum of the module floors    7235
+#     band(7950) = ceil(0.9*n)    7155
+#     MINIMUM_COLLECTED           7243
 #     above the module sum          8
-#     below what collects         706
+#     below what collects         707
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3187,7 +3236,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 714 in total, and the aggregate refuses
+# per-module bands already grant 715 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3456,7 +3505,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7230
+MINIMUM_COLLECTED = 7243
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
@@ -3764,6 +3813,7 @@ REQUIRED_MODULES = (
     "tests/test_executor_preflight_run.py",
     "tests/test_executor_launch.py",
     "tests/test_executor_launcher.py",
+    "tests/test_executor_windows_launch.py",
 )
 
 

@@ -51,6 +51,8 @@ from enum import Enum
 from typing import Any, Protocol
 
 from nornyx_forge.executor_launch import (
+    MAX_CAPTURE_BYTES,
+    Captured,
     LaunchPlan,
     Secret,
     TokenFacts,
@@ -58,25 +60,16 @@ from nornyx_forge.executor_launch import (
     judge_token,
 )
 
+__all__ = ["MAX_CAPTURE_BYTES", "TEARDOWN", "Captured", "LaunchPlatform", "LaunchRecord",
+           "Outcome", "Step", "launch"]
+
 SCHEMA = "nornyx.forge.executor_launch_record.v1"
-
-#: The most each of stdout and stderr is kept, in bytes; a platform truncates
-#: beyond it and says so.
-MAX_CAPTURE_BYTES = 1 << 20
-
 
 class Outcome(str, Enum):
     EXITED = "exited"
     TIMED_OUT = "timed_out"
     REFUSED = "refused"
     FAILED = "failed"
-
-
-@dataclass(frozen=True)
-class Captured:
-    stdout: bytes
-    stderr: bytes
-    truncated: bool
 
 
 class LaunchPlatform(Protocol):

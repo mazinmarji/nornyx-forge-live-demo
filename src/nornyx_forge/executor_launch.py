@@ -92,17 +92,27 @@ JOB_BREAKAWAY_LIMITS = 0x00000800 | 0x00001000
 JOB_LIMIT_FLAGS = (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
                    | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION)
 
-#: The nine desktop-specific rights, DESKTOP_READOBJECTS through
-#: DESKTOP_SWITCHDESKTOP, granted to the run's logon SID on a desktop made for
-#: the run; and the nine window-station-specific rights, from enumerating
-#: desktops through reading the screen, on a station made for it. Both masks
-#: are 0x37f.
-RUN_DESKTOP_ACCESS = 0x037F
+#: What the run's logon SID is granted on a desktop made for the run:
+#: DESKTOP_READOBJECTS, _CREATEWINDOW, _CREATEMENU, _ENUMERATE and
+#: _WRITEOBJECTS (0x01 | 0x02 | 0x04 | 0x40 | 0x80). Not hook control, journal
+#: record or playback, which observe or inject input, nor switching the input
+#: desktop. Desktop rights run from 0x001 to 0x100, so all of them is 0x1ff.
+#: 0x37f is the window-station mask: on a desktop it misses _WRITEOBJECTS and
+#: sets an undefined bit, and a process on such a desktop in the interactive
+#: station fails to initialise user32 (measured: "An internal error occurred").
+RUN_DESKTOP_ACCESS = 0x00C7
+#: What it is granted on a station made for the run: the nine
+#: window-station-specific rights, from enumerating desktops through reading
+#: the screen. The station is the run's own; nothing else is on it.
 RUN_STATION_ACCESS = 0x037F
 
 #: The longest command line CreateProcess takes, in characters, its NUL
 #: excluded.
 MAX_COMMAND_LINE = 32_766
+
+#: The most each of stdout and stderr is kept, in bytes; a platform truncates
+#: beyond it and says so.
+MAX_CAPTURE_BYTES = 1 << 20
 
 #: The longest a run may be given, in seconds: one day.
 MAX_TIMEOUT_SECONDS = 86_400
@@ -224,6 +234,15 @@ def windows_command_line(argv: Sequence[str]) -> str:
         out.append("\\" * (2 * backslashes) + '"')
         parts.append("".join(out))
     return " ".join(parts)
+
+
+@dataclass(frozen=True)
+class Captured:
+    """What a run's process wrote, up to MAX_CAPTURE_BYTES of each stream."""
+
+    stdout: bytes
+    stderr: bytes
+    truncated: bool
 
 
 @dataclass(frozen=True)

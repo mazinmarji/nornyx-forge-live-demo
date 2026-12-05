@@ -1176,6 +1176,18 @@ forbidden = {
         "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
         "tempfile", "urllib", "ctypes", "os", "pathlib",
     },
+    # The Windows launch platform starts a process only through the system
+    # calls its docstring names, all of them ctypes declarations: no other
+    # way to run a process, load a module or reach the network.
+    "src/nornyx_forge/executor_windows_launch.py": {
+        "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
+        "tempfile", "urllib",
+    },
+    # The stub provider reports what it sees and starts nothing.
+    "src/nornyx_forge/executor_stub.py": {
+        "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
+        "tempfile", "urllib",
+    },
 }
 for relative, banned in forbidden.items():
     path = ROOT / relative

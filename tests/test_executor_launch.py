@@ -231,7 +231,7 @@ def test_a_per_run_desktop_changes_nothing_of_the_interactive_station():
     assert (d.station, d.station_name, d.desktop_name) == (
         Station.INTERACTIVE, None, "nornyx-run-r1")
     assert not d.create_station and d.create_desktop
-    assert (d.station_access, d.desktop_access) == (None, 0x37F)
+    assert (d.station_access, d.desktop_access) == (None, 0xC7)
 
 
 @pytest.mark.parametrize("policy", list(DesktopPolicy))
