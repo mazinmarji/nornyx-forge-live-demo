@@ -26,16 +26,22 @@ from executor_fixtures import (
     ADMIN,
     ADMINISTRATORS,
     ANCESTORS,
+    API_SETS,
+    FILES,
+    IMAGES,
+    READ_EXECUTE,
     RUNNER,
     SANDBOX_GROUP,
     SANDBOX_OFFLINE,
     SANDBOX_ONLINE,
     SERVICE,
+    SYSTEM,
     USERS,
     contract,
     gate_only_document,
     passing_observation,
 )
+from pe_builder import build_image
 
 from nornyx_forge.executor_contract import ACCOUNT_ROLES, LOGON_RIGHT_OF, load_contract
 from nornyx_forge.executor_observer import (
@@ -62,6 +68,7 @@ from nornyx_forge.executor_observer import (
     windows_host,
 )
 from nornyx_forge.executor_preflight import evaluate
+from nornyx_forge.pe_imports import AMD64
 
 WINDOWS = sys.platform == "win32"
 windows_only = pytest.mark.skipif(not WINDOWS, reason="Windows is the subject: these read "
@@ -70,7 +77,7 @@ windows_only = pytest.mark.skipif(not WINDOWS, reason="Windows is the subject: t
 
 READS = ("token_user", "session_kind", "token_elevated", "account_kind", "user_disabled",
          "groups", "account_rights", "processes", "logon_session_users", "profile_present",
-         "examine", "service_present")
+         "examine", "service_present", "system_directory", "module", "api_set_implemented")
 
 
 class ScriptedHost:
@@ -92,6 +99,9 @@ class ScriptedHost:
         self.unattributed: tuple[str, ...] = ("236 Secure System",)
         self.sessions = {ADMIN, "S-1-5-18"}
         self.examined: dict[str, Examined] = {}
+        self.images: dict[str, bytes] = dict(IMAGES)
+        self.module_access: dict[str, int] = {}
+        self.api_sets: set[str] = set(API_SETS)
         self.calls: list[tuple[str, object]] = []
         paths = {o.path: o.id for o in self.contract.objects}
         for path, oid in paths.items():
@@ -154,6 +164,24 @@ class ScriptedHost:
     def service_present(self, name: str) -> bool:
         self._call("service_present", name)
         return False
+
+    def system_directory(self) -> str:
+        self._call("system_directory")
+        return SYSTEM
+
+    def module(self, path: str, *, subjects: Sequence[Subject]) -> Examined:
+        self._call("module", path)
+        self.calls.append(("module_as", (path, tuple(subjects))))
+        data = self.images.get(path.lower())
+        if data is None:
+            return Examined(exists=False)
+        return Examined(exists=True, kind=FILE, content=data,
+                        access={s.sid: self.module_access.get(path.lower(), READ_EXECUTE)
+                                for s in subjects})
+
+    def api_set_implemented(self, name: str) -> bool:
+        self._call("api_set_implemented", name)
+        return name.lower() in self.api_sets
 
 
 def _codes(report: dict) -> set[str]:
@@ -340,8 +368,12 @@ def test_an_object_that_is_a_reparse_point_is_the_wrong_kind():
     host = ScriptedHost()
     host.examined["C:\\zf\\tools"] = replace(host.examined["C:\\zf\\tools"],
                                              kind=REPARSE_POINT)
-    assert _findings(host) == [("OBJECT_KIND", "object tools",
-                                "is a reparse_point, not a directory")]
+    # It is also above the probe, so as an ancestor it names nothing read.
+    assert sorted(_findings(host)) == sorted([
+        ("OBJECT_KIND", "object tools", "is a reparse_point, not a directory"),
+        *(("FACT_NOT_OBSERVED", "ancestor C:\\zf\\tools",
+           f"the effective access of {pid} was not observed")
+          for pid in ("runner", "sandbox_offline", "sandbox_online", "sandbox_group"))])
 
 
 def test_a_mask_the_host_did_not_return_is_unobserved():
@@ -367,6 +399,113 @@ def test_the_windows_reader_is_this_hosts_only_where_this_host_is_windows():
     else:
         with pytest.raises(Unobservable):
             windows_host()
+
+
+# --- the loading closure, on every platform ------------------------------------
+
+CODEX, HELPER = "C:\\zf\\codex\\codex.exe", "C:\\zf\\codex\\helper.dll"
+SYNCH = "api-ms-win-core-synch-l1-2-0.dll"
+
+
+def _loading(host: ScriptedHost) -> list[tuple[str, str, str]]:
+    return [f for f in _findings(host) if f[1].startswith(("image ", "loading "))]
+
+
+def test_the_observer_reads_exactly_the_paths_the_preflight_looks_at():
+    host = ScriptedHost()
+    observation = observe(host.contract, host)
+    read = {str(argument).lower() for name, argument in host.calls if name == "module"}
+    assert read == set(observation.files) == set(passing_observation().files)
+
+
+def test_each_path_is_read_once_as_every_account_that_opens_an_image():
+    host = ScriptedHost()
+    observe(host.contract, host)
+    reads = [argument for name, argument in host.calls if name == "module_as"]
+    paths = [path.lower() for path, _ in reads]
+    assert len(paths) == len(set(paths))
+    openers = tuple(subject_of(host.contract.principal(pid))
+                    for pid in ("runner", "sandbox_offline", "sandbox_online"))
+    assert all(subjects == openers for _, subjects in reads)
+    assert BATCH in openers[0].extra and INTERACTIVE in openers[1].extra
+
+
+def test_the_digest_and_the_tables_are_taken_from_the_same_bytes():
+    host = ScriptedHost()
+    other = build_image(["helper.dll", "KERNEL32.dll", "gone.dll"])
+    host.images[CODEX.lower()] = other
+    m = observe(host.contract, host).module(CODEX)
+    assert m.sha256 == hashlib.sha256(other).hexdigest()
+    assert m.static == ("helper.dll", "KERNEL32.dll", "gone.dll") and m.delayed == ()
+    assert sorted(_loading(host)) == sorted([
+        ("MODULE_DIGEST", "image provider as runner",
+         f"the tables of {CODEX} were read from bytes the contract does not name"),
+        ("MODULE_UNRESOLVED", "image provider as runner",
+         f"gone.dll, which {CODEX} imports, is in none of C:\\zf\\codex, {SYSTEM}, where its "
+         "application search is sure to look")])
+
+
+def test_bytes_that_are_not_an_image_are_read_as_no_image():
+    host = ScriptedHost()
+    host.images[HELPER.lower()] = b"MZ and nothing more"
+    m = observe(host.contract, host).module(HELPER)
+    assert (m.exists, m.kind, m.image, m.static) == (True, FILE, False, None)
+    assert sorted(code for code, _, _ in _loading(host)) == ["MODULE_DIGEST",
+                                                             "MODULE_NOT_IMAGE"]
+
+
+def test_a_module_read_that_fails_leaves_that_path_alone_unobserved():
+    host = ScriptedHost()
+    host.fail["module"], host.fail_on["module"] = OSError, HELPER
+    assert _loading(host) == [("FACT_NOT_OBSERVED", "image provider as runner",
+                               f"whether {HELPER} exists was not observed")]
+
+
+def test_a_module_returned_without_its_content_is_not_read_as_an_image():
+    host = ScriptedHost()
+    whole = host.module
+
+    def module(path, *, subjects):
+        seen = whole(path, subjects=subjects)
+        return replace(seen, content=None) if path.lower() == HELPER.lower() else seen
+
+    host.module = module
+    m = observe(host.contract, host).module(HELPER)
+    assert (m.exists, m.kind, m.sha256, m.image) == (True, FILE, None, None)
+    assert {code for code, _, _ in _loading(host)} == {"FACT_NOT_OBSERVED"}
+
+
+def test_without_a_system_directory_no_module_is_read():
+    host = ScriptedHost()
+    host.fail["system_directory"] = OSError
+    observation = observe(host.contract, host)
+    assert observation.files == {} and not [c for c in host.calls if c[0] == "module"]
+    assert _loading(host) == [("FACT_NOT_OBSERVED", "loading closure",
+                               "the system directory was not observed")]
+
+
+def test_each_api_set_the_closure_imports_is_asked_once_and_recorded():
+    host = ScriptedHost()
+    observation = observe(host.contract, host)
+    asked = [argument for name, argument in host.calls if name == "api_set_implemented"]
+    assert asked == [SYNCH]
+    assert observation.api_sets == passing_observation().api_sets == {SYNCH: True}
+
+
+def test_an_api_set_this_host_lacks_is_read_as_such():
+    host = ScriptedHost()
+    host.api_sets.clear()
+    assert observe(host.contract, host).api_set(SYNCH) is False
+    assert _loading(host) == [("MODULE_UNRESOLVED", "image provider as runner",
+                               f"{SYNCH}, which {CODEX} imports, is an API set this host "
+                               "does not implement")]
+
+
+def test_a_module_an_opener_cannot_read_is_read_as_such():
+    host = ScriptedHost()
+    host.module_access[HELPER.lower()] = 0x0080
+    assert _loading(host) == [("MODULE_ACCESS", "image provider as runner",
+                               f"runner cannot read and execute {HELPER}")]
 
 
 # --- this host, on Windows ------------------------------------------------------
@@ -404,7 +543,7 @@ def _private(path: Path, me: str) -> None:
 
 
 GUESTS = "S-1-5-32-546"
-WRITE, DELETE, DELETE_CHILD, READ_EXECUTE = 0x116, 0x10000, 0x40, 0x1200A9
+WRITE, DELETE, DELETE_CHILD = 0x116, 0x10000, 0x40
 
 
 @windows_only
@@ -540,7 +679,12 @@ def test_windows_a_contract_is_observed_end_to_end(tmp_path):
     (root / "seeds").mkdir()
     gate, provider, seed = root / "gate" / "run-act.ps1", root / "codex" / "codex.exe", \
         root / "seeds" / "config.toml"
-    for path, body in ((gate, b"gate"), (provider, b"provider"), (seed, b"seed")):
+    helper, probe = root / "codex" / "helper.dll", root / "tools" / "probe.exe"
+    # The images are synthetic, and import modules every Windows system holds.
+    for path, body in ((gate, b"gate"), (seed, b"seed"),
+                       (provider, IMAGES["c:\\zf\\codex\\codex.exe"]),
+                       (helper, IMAGES["c:\\zf\\codex\\helper.dll"]),
+                       (probe, IMAGES["c:\\zf\\tools\\probe.exe"])):
         path.write_bytes(body)
     with windows_host() as host:
         me, guest = host.token_user(), _guest()
@@ -551,7 +695,8 @@ def test_windows_a_contract_is_observed_end_to_end(tmp_path):
     document["principals"][0]["sid"] = me
     document["principals"][1]["sid"] = guest
     paths = {"forge_zone": root, "gate": gate, "tools": root / "tools", "provider": provider,
-             "seed_config": seed, "run_home": tmp_path / "run" / "home"}
+             "provider_helper": helper, "probe": probe, "seed_config": seed,
+             "run_home": tmp_path / "run" / "home"}
     for obj in document["objects"]:
         obj["path"] = str(paths[obj["id"]])
         if obj["sha256"] is not None:
@@ -559,6 +704,19 @@ def test_windows_a_contract_is_observed_end_to_end(tmp_path):
     c = load_contract(document)
     with windows_host() as host:
         observation = observe(c, host)
+        # The query is asked by the set's contract name, whichever spelling an
+        # import table uses; what the loader itself says of each spelling is
+        # kept for the message, since one build answered False for ".dll".
+        raw = {spelling: bool(host._w.apiquery.IsApiSetImplemented(spelling))
+               for spelling in (b"api-ms-win-core-synch-l1-2-0",
+                                b"api-ms-win-core-synch-l1-2-0.dll")}
+        for spelling in (SYNCH, SYNCH[:-4], SYNCH.upper()):
+            assert host.api_set_implemented(spelling) is True, (spelling, raw)
+        # This host's loader answers for an API set it does not implement too.
+        assert host.api_set_implemented("api-ms-win-nonexistent-l99-99-99.dll") is False
+        assert host.api_set_implemented("ext-ms-win-nonexistent-l1-1-0") is False
+    # The provider's API set is one this host's loader implements.
+    assert observation.api_sets == {SYNCH: True}, raw
     for oid in ("forge_zone", "gate", "tools", "provider", "seed_config"):
         facts = observation.objects[oid]
         assert facts.exists is True and facts.kind is not None, oid
@@ -571,8 +729,30 @@ def test_windows_a_contract_is_observed_end_to_end(tmp_path):
     ours = [p for p in c.protected_ancestors if os.path.normcase(p).startswith(
         os.path.normcase(str(tmp_path)))]
     assert ours and all(isinstance(observation.ancestors[p][guest], int) for p in ours)
+    # The loading closure: the provider's tables were read from the bytes the
+    # contract names, its helper beside it was followed, and the system's own
+    # modules were found in this host's system directory. The guest stands in
+    # for the runner here, and whether it may read those depends on the host,
+    # so only a system module may lack its access.
+    system = observation.system_directory
+    assert system and os.path.isdir(system)
+    codex = observation.module(str(provider))
+    assert (codex.image, codex.machine, codex.static, codex.delayed) == (
+        True, AMD64, FILES["c:\\zf\\codex\\codex.exe"][0], FILES["c:\\zf\\codex\\codex.exe"][1])
+    assert codex.sha256 == c.object("provider").sha256
+    assert observation.module(str(helper)).image is True
+    assert observation.module(os.path.join(system, "kernel32.dll")).exists is True
+    loading = [f for f in report["findings"] if f["subject"] == "image provider as runner"]
+    assert {f["code"] for f in loading} <= {"MODULE_ACCESS"}, loading
+    assert all(os.path.normcase(system) in os.path.normcase(f["detail"]) for f in loading)
+    # A module planted beside the provider, under a system module's name, is
+    # one the contract does not name, and the loader would take it first.
+    (root / "codex" / "ole32.dll").write_bytes(b"planted")
     _icacls(seed, "/grant", f"*{guest}:(M)")
     with windows_host() as host:
         report = evaluate(c, observe(c, host))
     assert {(f["code"], f["subject"]) for f in report["findings"]
             if f["subject"].startswith("object")} == {("ACCESS_EXCESS", "object seed_config")}
+    assert [f["detail"] for f in report["findings"] if f["code"] == "MODULE_UNDECLARED"] == [
+        f"{root / 'codex' / 'ole32.dll'}, which {provider} imports, is not one of the "
+        "contract's files"]

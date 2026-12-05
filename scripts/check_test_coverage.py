@@ -45,6 +45,14 @@ _OBSERVER_ON_WINDOWS = (
     ' as which token, and every failed read becoming an unobserved fact -- runs on every plat'
     'form through a scripted host in the same module.'
 )
+_IMAGES_ON_WINDOWS = (
+    "Windows is the SUBJECT of all three: they read the import tables of this interpreter's "
+    "own executable, runtime library and extension modules, and of the system's kernel32 and "
+    "ole32, none of which exists off Windows. The property is not weakened: the "
+    "windows-runtime CI job runs tests/test_pe_imports.py and refuses a skip, and the reader "
+    "itself -- every table, every refusal -- runs on every platform on synthetic images in "
+    "the same module."
+)
 
 EXPECTED_SKIPS = {
     # The two AC07 controls that cannot speak on the floor interpreter.
@@ -339,6 +347,14 @@ EXPECTED_SKIPS = {
         _OBSERVER_ON_WINDOWS,
     "tests/test_executor_observer.py::test_windows_a_contract_is_observed_end_to_end":
         _OBSERVER_ON_WINDOWS,
+    # The import-table reader on this host's own images. The windows-runtime
+    # CI job runs tests/test_pe_imports.py and refuses a skip.
+    "tests/test_pe_imports.py::test_windows_the_interpreter_imports_its_runtime_library":
+        _IMAGES_ON_WINDOWS,
+    "tests/test_pe_imports.py::test_windows_system_modules_are_read_with_both_tables":
+        _IMAGES_ON_WINDOWS,
+    "tests/test_pe_imports.py::test_windows_every_extension_module_of_this_interpreter_is_read":
+        _IMAGES_ON_WINDOWS,
 }
 
 
@@ -1604,20 +1620,30 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     "tests/test_governed_run_acceptance.py": 44,
     # The executor contract's shape, its rules each refusing on its own with
     # its reason, every reason reported, its digest, and the protected
-    # ancestors of its persistent objects, and the logon right each account
-    # role runs with, 68 collected, floor at band(68) = 62.
-    "tests/test_executor_contract.py": 62,
+    # ancestors of its persistent objects, the logon right each account
+    # role runs with, and the images a run starts and who opens each, 86
+    # collected, floor at band(86) = 78.
+    "tests/test_executor_contract.py": 81,
     # The preflight's comparison: a matching host passes, each pinned input
     # changed in turn refuses with its own code, every fact unobserved in
     # turn refuses, effective access read by mask on each object and on each
-    # directory above it, and a report read back only with its bound digest,
-    # 136 collected, floor at band(136) = 123.
-    "tests/test_executor_preflight.py": 123,
+    # directory above it, a report read back only with its bound digest, and
+    # each image's loading closure, 183 collected, floor at band(183) = 165.
+    "tests/test_executor_preflight.py": 175,
     # The observer: a scripted host asked for exactly what a contract names,
-    # as the token each role logs on with, every failed read unobserved; and
-    # six readings of a real Windows host, declared skips elsewhere. 44
-    # collected, floor at band(44) = 40.
-    "tests/test_executor_observer.py": 40,
+    # as the token each role logs on with, every failed read unobserved, and
+    # exactly the paths the loading closure looks at; and six readings of a
+    # real Windows host, declared skips elsewhere. 54 collected, floor at
+    # band(54) = 49.
+    "tests/test_executor_observer.py": 52,
+    # The import-table reader: both tables of synthetic images read in order,
+    # every damaged or unusable byte refused rather than guessed; and three
+    # readings of this host's own images, declared skips elsewhere. 46
+    # collected, floor at band(46) = 42.
+    "tests/test_pe_imports.py": 42,
+    # The command that writes the digest-bound preflight report. 24
+    # collected, floor at band(24) = 22; nothing in it skips.
+    "tests/test_executor_preflight_run.py": 22,
 }
 
 # Raised again, from 1120, when round-3 remediation took the suite to 1255 and
@@ -2866,14 +2892,52 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # 8 above it; band(n) 6885 -> 6888, the room below what collects stays 680,
 # and the slack the bands grant stays 688. NO SKIP IS ADDED.
 #
+# THE LOADING CLOSURE ADDS ONE MODULE AND GROWS THREE, measured from a fresh
+# collection of this tree: tests/test_pe_imports.py, 46 collected, floor
+# band(46) = 42; tests/test_executor_contract.py 68 -> 86 (floor band(86) =
+# 78), tests/test_executor_preflight.py 136 -> 183 (floor band(183) = 165) and
+# tests/test_executor_observer.py 44 -> 54 (floor band(54) = 49). 7774 collect
+# across 159 modules; the module-floor sum rises by 109 to 7074 and the
+# aggregate follows to 7082, keeping the same 8 above it; band(n) 6888 ->
+# 6997, the room below what collects 680 -> 692, and the slack the bands
+# grant 688 -> 700. THREE DECLARED SKIPS ARE ADDED, each a reading of this
+# host's own images, and the module joins the windows-runtime job, which
+# refuses a skip.
+#
+# ITS REVIEW BINDS THE CLOSURE TO THE LOADER'S SEARCH AND THE HOST'S API SETS,
+# measured from a fresh collection of this tree:
+# tests/test_executor_contract.py 86 -> 89 (floor band(89) = 81),
+# tests/test_executor_preflight.py 183 -> 191 (floor band(191) = 172) and
+# tests/test_executor_observer.py 54 -> 57 (floor band(57) = 52). 7788
+# collect across 159 modules; the module-floor sum rises by 13 to 7087 and
+# the aggregate follows to 7095, keeping the same 8 above it; band(n) 6997 ->
+# 7010, the room below what collects 692 -> 693, and the slack the bands
+# grant 700 -> 701. NO SKIP IS ADDED.
+#
+# THE COMMAND THAT WRITES THE REPORT ADDS ONE MODULE, measured from a fresh
+# collection of this tree: tests/test_executor_preflight_run.py, 24
+# collected, floor band(24) = 22. 7812 collect across 160 modules; the
+# module-floor sum rises by 22 to 7109 and the aggregate follows to 7117,
+# keeping the same 8 above it; band(n) 7010 -> 7031, the room below what
+# collects 693 -> 695, and the slack the bands grant 701 -> 703. NO SKIP IS
+# ADDED: the module runs this host's own observer on every platform and
+# asserts what each platform yields.
+#
+# ITS REVIEW LOADS A DELAYED IMPORT BY THE STANDARD SEARCH, measured from a
+# fresh collection of this tree: tests/test_executor_preflight.py 191 -> 194
+# (floor band(194) = 175). 7815 collect across 160 modules; the module-floor
+# sum rises by 3 to 7112 and the aggregate follows to 7120, keeping the same
+# 8 above it; band(n) 7031 -> 7034, the room below what collects stays 695,
+# and the slack the bands grant stays 703. NO SKIP IS ADDED.
+#
 # (rows below):
 #
-#     collected across tests/     7653   (158 modules)
-#     sum of the module floors    6965
-#     band(7653) = ceil(0.9*n)    6888
-#     MINIMUM_COLLECTED           6973
+#     collected across tests/     7815   (160 modules)
+#     sum of the module floors    7112
+#     band(7815) = ceil(0.9*n)    7034
+#     MINIMUM_COLLECTED           7120
 #     above the module sum          8
-#     below what collects         680
+#     below what collects         695
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3095,7 +3159,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 688 in total, and the aggregate refuses
+# per-module bands already grant 703 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3364,7 +3428,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 6973
+MINIMUM_COLLECTED = 7120
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
@@ -3668,6 +3732,8 @@ REQUIRED_MODULES = (
     "tests/test_executor_contract.py",
     "tests/test_executor_preflight.py",
     "tests/test_executor_observer.py",
+    "tests/test_pe_imports.py",
+    "tests/test_executor_preflight_run.py",
 )
 
 
