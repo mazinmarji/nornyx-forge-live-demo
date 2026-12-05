@@ -6,11 +6,11 @@
     "high_risk_capability_requires_human_approval",
     "sensitive_categories_never_shared"
   ],
-  "generated_at": "2026-12-05T16:42:37Z",
-  "governed_input_digest": "sha256:3dde72d6dc249d29fe899e4571eb3169a50e5ef97999fd6e4250140190ba610d",
+  "generated_at": "2026-12-05T17:15:21Z",
+  "governed_input_digest": "sha256:4a6ecef331cf36c09ef7f1bda15a40226bc6f9eba6c5b64661e7e54a29775c16",
   "human_review": "not_performed",
   "reviewer_type": "deterministic_tool",
   "schema": "nornyx.forge.network_contract_review.v1",
   "statement": "The declared agentic-network contract was reviewed by deterministic reference checks. This is a machine review, not a human approval.",
-  "subject_revision": "git:29e112db667984005b3b5de77d4827327e565c8d"
+  "subject_revision": "git:0e6d08746796dc48696aa1f495627e6927863f05"
 }

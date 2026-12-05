@@ -21,23 +21,26 @@ import os
 import subprocess
 import sys
 import time
+import types
 from contextlib import redirect_stdout
 from pathlib import Path
 
 import pytest
 
 from nornyx_forge import executor_stub
-from nornyx_forge.executor_contract import ADMINISTRATORS_SID, load_contract
+from nornyx_forge.executor_contract import ADMINISTRATORS_SID, DesktopPolicy, load_contract
 from nornyx_forge.executor_launch import (
     BATCH_LOGON_SID,
     INTERACTIVE_LOGON_SID,
     MAX_COMMAND_LINE,
     Secret,
     TokenFacts,
+    desktop_plan,
     plan_launch,
 )
 from nornyx_forge.executor_launcher import Outcome, launch
 from nornyx_forge.executor_windows_launch import (
+    INHERITED_DESKTOP_REFUSED,
     INTERACTIVE_STATION,
     Logon,
     WindowsLaunchPlatform,
@@ -121,6 +124,20 @@ def test_a_token_start_refuses_a_command_line_the_call_cannot_take():
     with pytest.raises(OSError, match="CreateProcessWithTokenW takes at most 1023"):
         check_token_command_line("a" * (MAX_COMMAND_LINE + 1))
     assert len(STUB_SOURCE) > MAX_COMMAND_LINE  # why the stub runs from a file
+
+
+def test_a_token_start_is_refused_the_inherited_desktop():
+    """CreateProcessWithTokenW grants the account the creator's station and
+    desktop when it inherits them (its documentation says so, and a hosted
+    run left the account's logon session behind after one). So a start under
+    a token is refused the inherited desktop before anything is made; a start
+    as the creator itself, with no token, still inherits."""
+    platform = object.__new__(WindowsLaunchPlatform)  # this branch calls no API
+    plan = types.SimpleNamespace(desktop=desktop_plan(DesktopPolicy.NULL, "r1"))
+    with pytest.raises(OSError, match="refused the inherited desktop"):
+        platform.open_desktop(Logon(object()), plan, "S-1-5-5-0-1")
+    assert platform.open_desktop(Logon(None), plan, "S-1-5-5-0-1").name is None
+    assert "creator's window station and desktop" in INHERITED_DESKTOP_REFUSED
 
 
 def test_the_platform_exists_only_on_windows():
@@ -253,10 +270,14 @@ def _must_start(policy: str) -> bool:
 
     Measured, not assumed. The null policy inherits a desktop this process
     already uses. A desktop in the interactive station is required where this
-    process is itself in that station. Making a window station is refused to
-    some callers whatever its DACL (measured on a workstation, inside an
-    application's job, as ERROR_ACCESS_DENIED from CreateWindowStationW), so
-    the private station must start or be refused at the desktop step alone."""
+    process is itself in that station. A private station is made unnamed,
+    and Windows names it after the logon session it is made in. As this
+    process's own user that is this process's session, whose station of that
+    name another process may already hold (measured on a workstation); the
+    create-only flag then refuses it rather than share it. So the private
+    station must start or be refused, at the desktop step alone, as already
+    existing. A run under its own token makes it in the run's new logon
+    session, where nothing holds it."""
     if policy == "null":
         return True
     if policy == "per_run_desktop_in_interactive_station":
@@ -276,6 +297,7 @@ def test_windows_the_stub_starts_in_its_job_under_each_desktop_policy(tmp_path, 
     if not _must_start(policy) and record.outcome is Outcome.FAILED:
         # Refused where the run's desktop is made, and nothing else held.
         assert [s.name for s in record.steps if not s.ok] == ["open_desktop"], document
+        assert "WinError 183" in next(s.error for s in record.steps if not s.ok), document
         assert "create_suspended" not in [s.name for s in record.steps], document
         return
     assert record.outcome is Outcome.EXITED and record.exit_code == 0, document
@@ -496,7 +518,9 @@ def test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing(tmp_path, reco
                              # already withheld output that holds a secret.
                              "stdout_tail": _tail(record.stdout) if record.exit_code else None,
                              "stderr_tail": _tail(record.stderr) if record.exit_code else None}
+    cells["creator_station"] = _own_station()
     matrix = json.dumps(cells, indent=1, sort_keys=True)
+    del cells["creator_station"]
     assert KEY not in matrix and account.password not in matrix
     record_property("launch_matrix", matrix)
     for policy, cell in cells.items():

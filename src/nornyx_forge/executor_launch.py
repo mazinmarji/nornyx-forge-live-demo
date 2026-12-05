@@ -178,8 +178,11 @@ class Station(str, Enum):
 class DesktopPlan:
     policy: DesktopPolicy
     station: Station
-    #: The station's name when the run makes it; None for the interactive
-    #: station, whose name the platform knows, and for an inherited one.
+    #: The station's name, where the plan chooses it. None throughout: a
+    #: station the run makes is named by Windows after the logon session it
+    #: is made in (a window station cannot be made under a chosen name), the
+    #: interactive station's name the platform knows, and an inherited one
+    #: is the creator's.
     station_name: str | None
     #: The desktop's name, None when the process inherits its creator's.
     desktop_name: str | None
@@ -208,7 +211,7 @@ def desktop_plan(policy: DesktopPolicy, run_id: str) -> DesktopPlan:
     if policy is DesktopPolicy.NULL:
         return DesktopPlan(policy, Station.INHERITED, None, None, False, False, None, None)
     if policy is DesktopPolicy.PRIVATE_STATION:
-        return DesktopPlan(policy, Station.PRIVATE, name, "Default", True, True,
+        return DesktopPlan(policy, Station.PRIVATE, None, "Default", True, True,
                            RUN_STATION_ACCESS, RUN_DESKTOP_ACCESS)
     if policy is DesktopPolicy.PER_RUN_DESKTOP_IN_INTERACTIVE_STATION:
         return DesktopPlan(policy, Station.INTERACTIVE, None, name, False, True,

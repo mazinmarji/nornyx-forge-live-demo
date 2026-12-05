@@ -221,9 +221,11 @@ def test_the_null_policy_names_nothing_and_makes_nothing():
 
 
 def test_a_private_station_is_made_with_its_one_desktop():
+    """Windows names the station after the logon session it is made in: a
+    station cannot be made under a chosen name."""
     d = desktop_plan(DesktopPolicy.PRIVATE_STATION, "r1")
     assert (d.station, d.station_name, d.desktop_name) == (
-        Station.PRIVATE, "nornyx-run-r1", "Default")
+        Station.PRIVATE, None, "Default")
     assert d.create_station and d.create_desktop
     assert (d.station_access, d.desktop_access) == (RUN_STATION_ACCESS, RUN_DESKTOP_ACCESS)
 

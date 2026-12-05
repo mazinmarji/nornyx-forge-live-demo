@@ -8,7 +8,10 @@ WHAT THIS IS. `WindowsLaunchPlatform` implements the launcher's
   profile        LoadUserProfileW, UnloadUserProfile and DeleteProfileW;
   desktop        the station and desktop the plan's policy names, each made
                  with a DACL that grants the run's logon SID the plan's mask
-                 and nothing else;
+                 and nothing else. A private station is made unnamed, as the
+                 run's logon, so Windows names it after the run's own logon
+                 session; a start under a token is refused the inherited
+                 desktop, which CreateProcessWithTokenW would widen;
   job            CreateJobObjectW with the plan's limits;
   start          CreateProcessWithTokenW, suspended, with the plan's
                  environment block, working directory and desktop, and its
@@ -69,6 +72,15 @@ OUTPUT_GRACE_SECONDS = 10
 #: seconds. Termination is asynchronous: TerminateJobObject and
 #: TerminateProcess return before the processes have exited.
 END_GRACE_SECONDS = 10
+#: CreateWindowStationW's flag that refuses a station that already exists:
+#: without it, a second create in one logon session returns the first's
+#: station (measured), and two runs would share it.
+CWF_CREATE_ONLY = 0x0001
+#: Why a start under a token is refused the inherited desktop.
+INHERITED_DESKTOP_REFUSED = (
+    "a start under the run's token is refused the inherited desktop: "
+    "CreateProcessWithTokenW would grant the account the creator's window "
+    "station and desktop, and nothing takes that grant back")
 ERROR_MORE_DATA = 234
 #: The most processes a job's listing is grown to hold.
 MAX_LISTED_PROCESSES = 1 << 16
@@ -190,6 +202,10 @@ def _api() -> Any:
     declare(userenv.UnloadUserProfile, BOOL, HANDLE, HANDLE)
     declare(userenv.DeleteProfileW, BOOL, LPCWSTR, LPCWSTR, LPCWSTR)
     declare(user32.CreateWindowStationW, HANDLE, LPCWSTR, DWORD, DWORD, P(SECURITY_ATTRIBUTES))
+    declare(user32.GetUserObjectInformationW, BOOL, HANDLE, ctypes.c_int, c_void_p, DWORD,
+            P(DWORD))
+    declare(advapi.ImpersonateLoggedOnUser, BOOL, HANDLE)
+    declare(advapi.RevertToSelf, BOOL)
     declare(user32.OpenWindowStationW, HANDLE, LPCWSTR, BOOL, DWORD)
     declare(user32.CloseWindowStation, BOOL, HANDLE)
     declare(user32.GetProcessWindowStation, HANDLE)
@@ -395,27 +411,29 @@ class WindowsLaunchPlatform:
 
     # --- the desktop ----------------------------------------------------------
 
-    def open_desktop(self, plan: LaunchPlan, logon_sid: str) -> Desktop:
-        w = self._w
+    def open_desktop(self, logon: Logon, plan: LaunchPlan, logon_sid: str) -> Desktop:
         spec = plan.desktop
         if spec.station is Station.INHERITED:
+            if logon.token is not None:
+                raise OSError(INHERITED_DESKTOP_REFUSED)
             return Desktop(None)
+        w = self._w
         held = Desktop(None)
         try:
             if spec.station is Station.PRIVATE:
-                assert spec.station_name is not None and spec.station_access is not None
+                assert spec.station_access is not None
                 attributes, descriptor = _security_attributes(
                     w, grant_sddl(logon_sid, spec.station_access))
                 try:
+                    # Unnamed: Windows names it after the logon session it is
+                    # made in, which is the run's, so it is the run's own.
                     # WINSTA_ALL_ACCESS for the creator's own handle.
-                    held.station = w.user32.CreateWindowStationW(
-                        spec.station_name, 0, 0x37F, w.ctypes.byref(attributes))
+                    held.station = self._as(logon, lambda: w.user32.CreateWindowStationW(
+                        None, CWF_CREATE_ONLY, 0x37F, w.ctypes.byref(attributes)))
                 finally:
                     w.kernel.LocalFree(descriptor)
-                if not held.station:
-                    raise w.error()
                 held.close_station = True
-                station_name = spec.station_name
+                station_name = self._object_name(held.station)
             else:
                 # MAXIMUM_ALLOWED: the creator needs only to make a desktop in it.
                 held.station = w.user32.OpenWindowStationW(INTERACTIVE_STATION, False,
@@ -441,6 +459,31 @@ class WindowsLaunchPlatform:
             except OSError:
                 pass  # the error being raised is the one to report
             raise
+
+    def _as(self, logon: Logon, make: Any) -> Any:
+        """Call `make` as the run's logon, impersonated on this thread, or as
+        this process where there is no token; a null result raises its
+        error."""
+        w = self._w
+        if logon.token is not None and not w.advapi.ImpersonateLoggedOnUser(logon.token):
+            raise w.error()
+        try:
+            made = make()
+            code = w.ctypes.get_last_error()
+        finally:
+            if logon.token is not None and not w.advapi.RevertToSelf():
+                raise w.error()  # this thread is left impersonating the run
+        if not made:
+            raise w.error(code)
+        return made
+
+    def _object_name(self, handle: Any) -> str:
+        w = self._w
+        name, needed = w.ctypes.create_unicode_buffer(256), w.DWORD()
+        if not w.user32.GetUserObjectInformationW(handle, 2, name, w.ctypes.sizeof(name),
+                                                  w.ctypes.byref(needed)):  # UOI_NAME
+            raise w.error()
+        return name.value
 
     def _in_station(self, station: Any, make: Any) -> Any:
         w = self._w
@@ -589,6 +632,8 @@ class WindowsLaunchPlatform:
         through CreateProcessW (the harness's path, which needs no privilege)."""
         if token is not None:
             check_token_command_line(plan.command_line)
+            if desktop.name is None:
+                raise OSError(INHERITED_DESKTOP_REFUSED)
         w = self._w
         ends: list[Any] = []
         try:
