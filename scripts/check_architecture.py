@@ -1163,6 +1163,19 @@ forbidden = {
         "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
         "tempfile", "urllib", "ctypes",
     },
+    # The launch plan decides a start as data: it reads no host, opens no
+    # file and starts nothing.
+    "src/nornyx_forge/executor_launch.py": {
+        "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
+        "tempfile", "urllib", "ctypes", "os", "pathlib", "io",
+    },
+    # The launcher orders a platform's calls and calls no system function
+    # itself: every start, wait and teardown goes through the platform it is
+    # given.
+    "src/nornyx_forge/executor_launcher.py": {
+        "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
+        "tempfile", "urllib", "ctypes", "os", "pathlib",
+    },
 }
 for relative, banned in forbidden.items():
     path = ROOT / relative
