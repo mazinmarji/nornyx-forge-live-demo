@@ -8,6 +8,14 @@ terminal-services process list, the service control manager and the
 registry. It only reads. It creates no account, changes no right or ACL,
 starts no process and writes no file.
 
+IT READS AS A NATIVE PROCESS OR NOT AT ALL. Under WOW64, a 32-bit process's
+reads of the system directory are redirected to the 32-bit one, while the
+path it records still names the native one; the closure would then judge
+64-bit images against modules no 64-bit loader sees. So `WindowsHost`
+refuses to exist, before any read, in a process that runs under WOW64, as
+IsWow64Process2 reports it. Every fact is then unobserved and no report is
+written.
+
 A FACT IT COULD NOT READ IS None. A read that fails with an operating-system
 error, or that the host declares incomplete (`Unobservable`), becomes None,
 and the preflight refuses None as FACT_NOT_OBSERVED. Any other exception is
@@ -343,7 +351,8 @@ def _rights(host: Host, sids: Sequence[str]) -> frozenset[str] | None:
 
 
 def windows_host() -> WindowsHost:
-    """This host's reader, or `Unobservable` where this host is not Windows."""
+    """This host's reader, or `Unobservable` where this host is not Windows or
+    this process runs under WOW64."""
     if sys.platform != "win32":
         raise Unobservable("the executor observer reads Windows hosts only")
     return WindowsHost()
@@ -365,11 +374,43 @@ _STATUS_NO_SUCH_LOGON_SESSION = 0xC000005F
 _PROFILE_LIST = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
 
 
+#: What IsWow64Process2 reports as the process machine of a process that
+#: does not run under WOW64 (IMAGE_FILE_MACHINE_UNKNOWN).
+NOT_WOW64 = 0
+
+
+def refuse_redirected(process_machine: int | None) -> None:
+    """Refuse an observer whose reads of the system directory are redirected.
+
+    `process_machine` is what IsWow64Process2 reports for this process, or
+    None where it could not say: that refuses too."""
+    if process_machine is None:
+        raise Unobservable("whether this observer runs under WOW64 could not be read")
+    if process_machine != NOT_WOW64:
+        raise Unobservable(
+            f"this observer runs under WOW64 (machine {process_machine:#06x}), so its reads "
+            "of the system directory are redirected to the 32-bit one; run it with a "
+            "64-bit interpreter")
+
+
+def _process_machine(w: Any) -> int | None:
+    if w.IsWow64Process2 is None:
+        return None
+    process, native = w.ctypes.c_ushort(), w.ctypes.c_ushort()
+    if not w.IsWow64Process2(w.kernel.GetCurrentProcess(), w.ctypes.byref(process),
+                             w.ctypes.byref(native)):
+        return None
+    return process.value
+
+
 class WindowsHost:
-    """Reads the running Windows host. Use it as a context manager."""
+    """Reads the running Windows host. Use it as a context manager.
+
+    Refuses, as `Unobservable`, in a process that runs under WOW64."""
 
     def __init__(self) -> None:
         self._w = _windows_api()
+        refuse_redirected(_process_machine(self._w))
         self._rm: Any = None
         self._policy: Any = None
         self._domain: str | None = None
@@ -926,6 +967,11 @@ def _windows_api() -> Any:
     declare(kernel.GetFileInformationByHandle, BOOL, HANDLE, P(BY_HANDLE_FILE_INFORMATION))
     declare(kernel.ReadFile, BOOL, HANDLE, c_void_p, DWORD, P(DWORD), c_void_p)
     declare(kernel.GetSystemDirectoryW, ctypes.c_uint, wintypes.LPWSTR, ctypes.c_uint)
+    try:
+        is_wow64: Any = kernel.IsWow64Process2
+        declare(is_wow64, BOOL, HANDLE, P(ctypes.c_ushort), P(ctypes.c_ushort))
+    except AttributeError:  # no such query on this build: the host refuses to read
+        is_wow64 = None
     declare(advapi.OpenProcessToken, BOOL, HANDLE, DWORD, P(HANDLE))
     declare(advapi.GetTokenInformation, BOOL, HANDLE, ctypes.c_int, c_void_p, DWORD, P(DWORD))
     declare(advapi.ConvertStringSidToSidW, BOOL, LPCWSTR, P(c_void_p))
@@ -985,5 +1031,6 @@ def _windows_api() -> Any:
         POLICY_ACCOUNT_DOMAIN_INFO=POLICY_ACCOUNT_DOMAIN_INFO, USER_INFO_23=USER_INFO_23,
         BY_HANDLE_FILE_INFORMATION=BY_HANDLE_FILE_INFORMATION,
         INVALID_HANDLE_VALUE=c_void_p(-1).value, kernel=kernel, advapi=advapi, authz=authz,
-        wts=wts, net=net, secur=secur, apiquery=apiquery, error=error)
+        wts=wts, net=net, secur=secur, apiquery=apiquery, IsWow64Process2=is_wow64,
+        error=error)
     return _API

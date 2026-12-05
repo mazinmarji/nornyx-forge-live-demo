@@ -43,6 +43,7 @@ from executor_fixtures import (
 )
 from pe_builder import build_image
 
+from nornyx_forge import executor_observer
 from nornyx_forge.executor_contract import ACCOUNT_ROLES, LOGON_RIGHT_OF, load_contract
 from nornyx_forge.executor_observer import (
     BATCH,
@@ -55,6 +56,7 @@ from nornyx_forge.executor_observer import (
     LOGON_SIDS,
     LOGON_TYPE_SID,
     NONE,
+    NOT_WOW64,
     OTHER,
     REPARSE_POINT,
     USER,
@@ -63,7 +65,9 @@ from nornyx_forge.executor_observer import (
     Subject,
     Unobservable,
     WindowsHost,
+    _process_machine,
     observe,
+    refuse_redirected,
     subject_of,
     windows_host,
 )
@@ -508,6 +512,27 @@ def test_a_module_an_opener_cannot_read_is_read_as_such():
                                f"runner cannot read and execute {HELPER}")]
 
 
+# --- under WOW64, no read at all -------------------------------------------------
+
+@pytest.mark.parametrize("machine", [0x014C, 0x01C4, None])
+def test_an_observer_whose_system_reads_are_redirected_is_refused(machine):
+    """x86 and 32-bit ARM under WOW64, and an answer that could not be read."""
+    with pytest.raises(Unobservable, match="WOW64"):
+        refuse_redirected(machine)
+    refuse_redirected(NOT_WOW64)
+
+
+def test_a_windows_host_under_wow64_refuses_before_its_first_read(monkeypatch):
+    """The refusal is in the constructor, so no reader exists to read with."""
+    asked = []
+    monkeypatch.setattr(executor_observer, "_windows_api", lambda: object())
+    monkeypatch.setattr(executor_observer, "_process_machine",
+                        lambda w: asked.append(w) or 0x014C)
+    with pytest.raises(Unobservable, match="redirected to the 32-bit one"):
+        WindowsHost()
+    assert len(asked) == 1
+
+
 # --- this host, on Windows ------------------------------------------------------
 
 def _powershell(script: str) -> str:
@@ -549,6 +574,9 @@ WRITE, DELETE, DELETE_CHILD = 0x116, 0x10000, 0x40
 @windows_only
 def test_windows_this_process_is_read_from_its_own_token():
     with windows_host() as host:
+        # This interpreter is native, so the host it reads is the one a
+        # 64-bit process loads from.
+        assert _process_machine(host._w) == NOT_WOW64
         me = host.token_user()
         assert me == _powershell(
             "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value").strip()

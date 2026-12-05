@@ -1635,7 +1635,7 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # exactly the paths the loading closure looks at; and six readings of a
     # real Windows host, declared skips elsewhere. 54 collected, floor at
     # band(54) = 49.
-    "tests/test_executor_observer.py": 52,
+    "tests/test_executor_observer.py": 55,
     # The import-table reader: both tables of synthetic images read in order,
     # every damaged or unusable byte refused rather than guessed; and three
     # readings of this host's own images, declared skips elsewhere. 46
@@ -2930,14 +2930,23 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # 8 above it; band(n) 7031 -> 7034, the room below what collects stays 695,
 # and the slack the bands grant stays 703. NO SKIP IS ADDED.
 #
+# ITS NEXT REVIEW REFUSES AN OBSERVER UNDER WOW64, measured from a fresh
+# collection of this tree: tests/test_executor_observer.py 57 -> 61 (floor
+# band(61) = 55). 7819 collect across 160 modules; the module-floor sum
+# rises by 3 to 7115 and the aggregate follows to 7123, keeping the same 8
+# above it; band(n) 7034 -> 7038, the room below what collects 695 -> 696,
+# and the slack the bands grant 703 -> 704. NO SKIP IS ADDED: the refusal is
+# tested on every platform, and the Windows reading of this interpreter's
+# own machine joins a Windows test that already runs.
+#
 # (rows below):
 #
-#     collected across tests/     7815   (160 modules)
-#     sum of the module floors    7112
-#     band(7815) = ceil(0.9*n)    7034
-#     MINIMUM_COLLECTED           7120
+#     collected across tests/     7819   (160 modules)
+#     sum of the module floors    7115
+#     band(7819) = ceil(0.9*n)    7038
+#     MINIMUM_COLLECTED           7123
 #     above the module sum          8
-#     below what collects         695
+#     below what collects         696
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3159,7 +3168,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 703 in total, and the aggregate refuses
+# per-module bands already grant 704 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3428,7 +3437,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7120
+MINIMUM_COLLECTED = 7123
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
