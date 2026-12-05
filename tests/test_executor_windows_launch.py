@@ -14,6 +14,7 @@ Three groups:
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 import json
@@ -543,19 +544,42 @@ def _grant(path: Path, sid: str) -> None:
                    capture_output=True)
 
 
+def _process_session(pid: int) -> int | None:
+    """The Windows session a process runs in, or None if it cannot be read."""
+    import ctypes  # noqa: PLC0415 - Windows only
+    from ctypes import wintypes  # noqa: PLC0415
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    session = wintypes.DWORD()
+    if not kernel.ProcessIdToSessionId(pid, ctypes.byref(session)):
+        return None
+    return session.value
+
+
 class _Recorded(WindowsLaunchPlatform):
     """The real platform, keeping the logon session id of each logon it
-    makes, so a logon session left behind can be told apart from the run's."""
+    makes, so a logon session left behind can be told apart from the run's;
+    and the Windows session of the logon's token and of the process started,
+    because a station or desktop is named within one session."""
 
     def __init__(self):
         super().__init__()
         self.logon_ids: list[str] = []
+        self.sessions: dict[str, int | None] = {}
 
     def logon(self, account, password):
         made = super().logon(account, password)
         statistics = _token_bytes(self._w, made.token, 10)  # TokenStatistics
         luid = self._w.LUID.from_buffer_copy(statistics, 8)  # its AuthenticationId
         self.logon_ids.append(f"{luid.HighPart & 0xFFFFFFFF:08x}:{luid.LowPart:08x}")
+        session = _token_bytes(self._w, made.token, 12)  # TokenSessionId
+        self.sessions["token"] = self._w.DWORD.from_buffer_copy(session).value
+        return made
+
+    def create_suspended(self, logon, plan, desktop, environment_block):
+        made = super().create_suspended(logon, plan, desktop, environment_block)
+        self.sessions["process"] = _process_session(made.pid)
         return made
 
 
@@ -614,7 +638,16 @@ def test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing(tmp_path, reco
     platform, and whether its session outlives it is recorded, not asserted:
     measured on a hosted runner, the session of an account's first logon
     stayed listed for the rest of the test whatever that logon did, while
-    every later logon's session ended with its teardown."""
+    every later logon's session ended with its teardown.
+
+    Recorded, not asserted, beside the cells: the Windows session of each
+    cell's token and process, and of this process (a station or desktop is
+    named within one session); and a sweep of the private station under
+    wider station grants than the plan's. Measured on a hosted runner: as
+    the temporary account, the stub started in its private station and in
+    the interactive station, and failed in both to load user32 (through
+    `import _ctypes`), while the same station ran it as this process's own
+    user. Each sweep cell must still tear down completely."""
     from nornyx_forge.executor_observer import windows_host  # noqa: PLC0415
 
     cells = {}
@@ -632,11 +665,14 @@ def test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing(tmp_path, reco
                            for s in _account_sessions(host, account.sid))
             first_logon = {"logon_ids": first.logon_ids,
                            "session_outlived_it": not _gone(first_listed)}
-        for n, policy in enumerate(POLICIES):
+        def run_cell(n, policy, station_access=None):
             run_dir = tmp_path / f"cell{n}"
             run_dir.mkdir()
             _grant(run_dir, account.sid)
             plan = _plan(_contract(account.sid, run_dir, policy), run_dir, f"acct-{n}")
+            if station_access is not None:
+                plan = dataclasses.replace(plan, desktop=dataclasses.replace(
+                    plan.desktop, station_access=station_access))
             platform = _Recorded()
             record = launch(plan, account=account.name, password=Secret(account.password),
                             platform=platform)
@@ -653,27 +689,37 @@ def test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing(tmp_path, reco
                     "profile": not _gone(lambda: host.profile_present(account.sid)),
                 }
                 sessions_left = _account_sessions(host, account.sid)
-            cells[policy] = {"outcome": document["outcome"],
-                             "exit_code": record.exit_code,
-                             "failed_step": next((s.as_document() for s in record.steps
-                                                  if not s.ok), None),
-                             "problems": document["problems"],
-                             "teardown_complete": record.teardown_complete,
-                             "leftovers": leftovers,
-                             "run_logon_ids": platform.logon_ids,
-                             "sessions_left": sessions_left,
-                             "stub": json.loads(record.stdout) if record.exit_code == 0
-                             and record.stdout else None,
-                             # What a process that did not report said, so
-                             # a failure names its cause. The launcher has
-                             # already withheld output that holds a secret.
-                             "stdout_tail": _tail(record.stdout) if record.exit_code else None,
-                             "stderr_tail": _tail(record.stderr) if record.exit_code else None}
-    matrix = json.dumps({"creator_station": _own_station(), "first_logon": first_logon,
-                         "cells": cells}, indent=1, sort_keys=True)
+            return {"outcome": document["outcome"],
+                    "exit_code": record.exit_code,
+                    "failed_step": next((s.as_document() for s in record.steps
+                                         if not s.ok), None),
+                    "problems": document["problems"],
+                    "teardown_complete": record.teardown_complete,
+                    "leftovers": leftovers,
+                    "run_logon_ids": platform.logon_ids,
+                    "sessions": platform.sessions,
+                    "sessions_left": sessions_left,
+                    "stub": json.loads(record.stdout) if record.exit_code == 0
+                    and record.stdout else None,
+                    # What a process that did not report said, so
+                    # a failure names its cause. The launcher has
+                    # already withheld output that holds a secret.
+                    "stdout_tail": _tail(record.stdout) if record.exit_code else None,
+                    "stderr_tail": _tail(record.stderr) if record.exit_code else None}
+
+        for n, policy in enumerate(POLICIES):
+            cells[policy] = run_cell(n, policy)
+        # WINSTA_ALL_ACCESS with READ_CONTROL, and with every standard right.
+        sweep = {f"private_station_{mask:#x}": run_cell(len(POLICIES) + i, "private_station",
+                                                         station_access=mask)
+                 for i, mask in enumerate((0x0002037F, 0x000F037F))}
+    matrix = json.dumps({"creator_station": _own_station(),
+                         "creator_session": _process_session(os.getpid()),
+                         "first_logon": first_logon, "cells": cells,
+                         "station_grant_sweep": sweep}, indent=1, sort_keys=True)
     assert KEY not in matrix and account.password not in matrix
     record_property("launch_matrix", matrix)
-    for policy, cell in cells.items():
+    for cell in [*cells.values(), *sweep.values()]:
         assert cell["problems"] == [], matrix
         assert cell["teardown_complete"], matrix
         assert not any(cell["leftovers"].values()), matrix
