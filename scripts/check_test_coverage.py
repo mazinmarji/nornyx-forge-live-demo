@@ -33,6 +33,19 @@ ROOT = Path(__file__).resolve().parents[1]
 #: one for a POSIX-only fixture, one for a Docker-daemon fixture — and the census
 #: counted both as expected and said nothing. Under identity keying, borrowing a
 #: reason string buys nothing, because the exemption names the test.
+_OBSERVER_ON_WINDOWS = (
+    'Windows is the SUBJECT of all six: they read this host through WindowsHost -- its own to'
+    'ken, accounts and groups by Authz, logon rights by LSA, the terminal-services process li'
+    'st, the ProfileList registry key and the service control manager -- and compare effectiv'
+    'e access with ACLs the test writes by icacls on its own temporary folders, a junction ma'
+    'de by mklink /J, and a file held open for writing. Off Windows none of these interfaces '
+    'exists, which is why every one of them skips. The property is not weakened: the windows-'
+    'runtime CI job runs tests/test_executor_observer.py and refuses a skip, so every one of '
+    "them executes on the platform it concerns, and the observer's assembly -- what is asked,"
+    ' as which token, and every failed read becoming an unobserved fact -- runs on every plat'
+    'form through a scripted host in the same module.'
+)
+
 EXPECTED_SKIPS = {
     # The two AC07 controls that cannot speak on the floor interpreter.
     "tests/test_attack_classes.py::test_the_floor_probe_sees_a_violation_that_is_really_there":
@@ -311,6 +324,21 @@ EXPECTED_SKIPS = {
         "Windows is the SUBJECT of all six: NTFS junctions and named data streams exist only there, and they are what these tests plant -- a junction as a released entry and as the release directory, and a named stream on a released item, on the release directory, on an imported file and on a staged file. Off Windows neither exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_gate_handoff.py and refuses a skip, so every one of them executes on the platform it concerns; the link, hard-link and reparse refusals they share are held on every platform by the module's symbolic-link and hard-link tests, which drive the same checks.",
     "tests/test_gate_handoff.py::test_a_named_stream_planted_in_a_stage_is_found":
         "Windows is the SUBJECT of all six: NTFS junctions and named data streams exist only there, and they are what these tests plant -- a junction as a released entry and as the release directory, and a named stream on a released item, on the release directory, on an imported file and on a staged file. Off Windows neither exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_gate_handoff.py and refuses a skip, so every one of them executes on the platform it concerns; the link, hard-link and reparse refusals they share are held on every platform by the module's symbolic-link and hard-link tests, which drive the same checks.",
+    # The executor observer's six readings of a real Windows host. Windows is
+    # the subject, as for A-055's six above; the windows-runtime job runs
+    # tests/test_executor_observer.py and refuses a skip.
+    "tests/test_executor_observer.py::test_windows_this_process_is_read_from_its_own_token":
+        _OBSERVER_ON_WINDOWS,
+    "tests/test_executor_observer.py::test_windows_accounts_are_read_by_kind_state_and_group":
+        _OBSERVER_ON_WINDOWS,
+    "tests/test_executor_observer.py::test_windows_effective_access_follows_the_acl_the_groups_and_the_logon_sids":
+        _OBSERVER_ON_WINDOWS,
+    "tests/test_executor_observer.py::test_windows_an_object_is_opened_as_itself_and_hashed_while_no_one_can_write_it":
+        _OBSERVER_ON_WINDOWS,
+    "tests/test_executor_observer.py::test_windows_rights_processes_sessions_profiles_and_services_are_read_or_unobserved":
+        _OBSERVER_ON_WINDOWS,
+    "tests/test_executor_observer.py::test_windows_a_contract_is_observed_end_to_end":
+        _OBSERVER_ON_WINDOWS,
 }
 
 
@@ -1574,6 +1602,22 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # under each backend, a tool principal outside the contract, and one
     # the observer did not record. Floor at band(48) = 44.
     "tests/test_governed_run_acceptance.py": 44,
+    # The executor contract's shape, its rules each refusing on its own with
+    # its reason, every reason reported, its digest, and the protected
+    # ancestors of its persistent objects, and the logon right each account
+    # role runs with, 68 collected, floor at band(68) = 62.
+    "tests/test_executor_contract.py": 62,
+    # The preflight's comparison: a matching host passes, each pinned input
+    # changed in turn refuses with its own code, every fact unobserved in
+    # turn refuses, effective access read by mask on each object and on each
+    # directory above it, and a report read back only with its bound digest,
+    # 136 collected, floor at band(136) = 123.
+    "tests/test_executor_preflight.py": 123,
+    # The observer: a scripted host asked for exactly what a contract names,
+    # as the token each role logs on with, every failed read unobserved; and
+    # six readings of a real Windows host, declared skips elsewhere. 44
+    # collected, floor at band(44) = 40.
+    "tests/test_executor_observer.py": 40,
 }
 
 # Raised again, from 1120, when round-3 remediation took the suite to 1255 and
@@ -2777,14 +2821,59 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # what collects and the slack the bands grant stay 657 and 665, the
 # module still 8 above its band. NO SKIP IS ADDED.
 #
+# THE EXECUTOR CONTRACT AND ITS PREFLIGHT ADD TWO MODULES, measured from a
+# fresh collection of this tree: tests/test_executor_contract.py, 62
+# collected, floor band(62) = 56, and tests/test_executor_preflight.py, 107
+# collected, floor band(107) = 97. 7574 collect across 157 modules; the
+# module-floor sum rises by 153 to 6893 and the aggregate follows to 6901,
+# keeping the same 8 above it; band(n) 6665 -> 6817, the room below what
+# collects 657 -> 673, and the slack the bands grant 665 -> 681, by the 6
+# and the 10 the new modules sit above their bands. NO SKIP IS ADDED, and
+# neither module joins a platform job.
+#
+# Their review round adds a held right's denial and the protected
+# ancestors: tests/test_executor_contract.py 62 -> 67 (floor band(67) = 61)
+# and tests/test_executor_preflight.py 107 -> 134 (floor band(134) = 121),
+# re-measured from a fresh collection. 7606 collect across 157 modules; the
+# module-floor sum rises by 29 to 6922 and the aggregate follows to 6930,
+# keeping the same 8 above it; band(n) 6817 -> 6846, the room below what
+# collects 673 -> 676, and the slack the bands grant 681 -> 684, the
+# modules now 6 and 13 above their bands. NO SKIP IS ADDED.
+#
+# THE EXECUTOR OBSERVER ADDS ONE MODULE, measured from a fresh collection of
+# this tree: tests/test_executor_observer.py, 40 collected, floor band(40) =
+# 36. 7646 collect across 158 modules; the module-floor sum rises by 36 to
+# 6958 and the aggregate follows to 6966, keeping the same 8 above it;
+# band(n) 6846 -> 6882, the room below what collects 676 -> 680, and the
+# slack the bands grant 684 -> 688, by the 4 the new module sits above its
+# band. SIX DECLARED SKIPS ARE ADDED, each a reading of a real Windows host,
+# and the module joins the windows-runtime job, which refuses a skip.
+#
+# Its first CI round adds the logon-session read for processes Windows
+# attributes no owner to: tests/test_executor_observer.py 40 -> 43 (floor
+# band(43) = 39), re-measured from a fresh collection. 7649 collect across
+# 158 modules; the module-floor sum rises by 3 to 6961 and the aggregate
+# follows to 6969, keeping the same 8 above it; band(n) 6882 -> 6885, the
+# room below what collects stays 680, and the slack the bands grant stays
+# 688, the module still 4 above its band. NO SKIP IS ADDED.
+#
+# Its review requires the logon right each account role runs with:
+# tests/test_executor_contract.py 67 -> 68 (floor band(68) = 62),
+# tests/test_executor_preflight.py 134 -> 136 (floor band(136) = 123) and
+# tests/test_executor_observer.py 43 -> 44 (floor band(44) = 40), re-measured
+# from a fresh collection. 7653 collect across 158 modules; the module-floor
+# sum rises by 4 to 6965 and the aggregate follows to 6973, keeping the same
+# 8 above it; band(n) 6885 -> 6888, the room below what collects stays 680,
+# and the slack the bands grant stays 688. NO SKIP IS ADDED.
+#
 # (rows below):
 #
-#     collected across tests/     7405   (155 modules)
-#     sum of the module floors    6740
-#     band(7405) = ceil(0.9*n)    6665
-#     MINIMUM_COLLECTED           6748
+#     collected across tests/     7653   (158 modules)
+#     sum of the module floors    6965
+#     band(7653) = ceil(0.9*n)    6888
+#     MINIMUM_COLLECTED           6973
 #     above the module sum          8
-#     below what collects         657
+#     below what collects         680
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3006,7 +3095,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 665 in total, and the aggregate refuses
+# per-module bands already grant 688 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3275,7 +3364,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 6748
+MINIMUM_COLLECTED = 6973
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
@@ -3576,6 +3665,9 @@ REQUIRED_MODULES = (
     "tests/test_review_verdict_gates.py",
     "tests/test_contract_truth.py",
     "tests/test_governed_run_acceptance.py",
+    "tests/test_executor_contract.py",
+    "tests/test_executor_preflight.py",
+    "tests/test_executor_observer.py",
 )
 
 
