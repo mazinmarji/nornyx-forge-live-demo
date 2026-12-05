@@ -12,8 +12,10 @@ WHAT THIS IS. `WindowsLaunchPlatform` implements the launcher's
                  Windows names it after the creator's logon session; one that
                  exists is refused, never shared. It grants the creator's
                  logon SID too, only until its desktop is made, and is then
-                 narrowed to the run's logon SID alone. A start under a token
-                 is refused the inherited desktop, which
+                 narrowed to the run's logon SID alone. A desktop whose DACL
+                 does not read back as the plan's is refused: CreateDesktopW
+                 opens one that already exists under the name. A start under
+                 a token is refused the inherited desktop, which
                  CreateProcessWithTokenW would widen;
   job            CreateJobObjectW with the plan's limits;
   start          CreateProcessWithTokenW, suspended, with the plan's
@@ -80,6 +82,12 @@ END_GRACE_SECONDS = 10
 #: station (measured), and two runs would share it.
 CWF_CREATE_ONLY = 0x0001
 WRITE_DAC = 0x00040000
+READ_CONTROL = 0x00020000
+DESKTOP_NOT_NEW = (
+    "the run's desktop does not carry the plan's DACL, so it is not one this run made: "
+    "CreateDesktopW opens a desktop that already exists under the name, and that desktop "
+    "keeps its own DACL")
+STATION_NOT_NARROWED = "the run's station does not carry the run's DACL after it was narrowed"
 #: Why a start under a token is refused the inherited desktop.
 INHERITED_DESKTOP_REFUSED = (
     "a start under the run's token is refused the inherited desktop: "
@@ -216,6 +224,9 @@ def _api() -> Any:
             P(SECURITY_ATTRIBUTES))
     declare(user32.CloseDesktop, BOOL, HANDLE)
     declare(user32.SetUserObjectSecurity, BOOL, HANDLE, P(DWORD), c_void_p)
+    declare(user32.GetUserObjectSecurity, BOOL, HANDLE, P(DWORD), c_void_p, DWORD, P(DWORD))
+    declare(advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW, BOOL, c_void_p, DWORD,
+            DWORD, P(ctypes.c_wchar_p), c_void_p)
 
     def error(code: int | None = None) -> OSError:
         code = ctypes.get_last_error() if code is None else code
@@ -362,6 +373,42 @@ def grant_sddl(logon_sid: str, mask: int, creator_sid: str | None = None,
     return sddl
 
 
+def _dacl_text(w: Any, descriptor: Any) -> str:
+    """The DACL of `descriptor`, as SDDL."""
+    text = w.ctypes.c_wchar_p()
+    # SDDL_REVISION_1, DACL_SECURITY_INFORMATION
+    if not w.advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor, 1, 0x00000004, w.ctypes.byref(text), None):
+        raise _named("ConvertSecurityDescriptorToStringSecurityDescriptorW", w.error())
+    try:
+        return str(text.value)
+    finally:
+        w.kernel.LocalFree(text)
+
+
+def _planned_dacl(w: Any, sddl: str) -> str:
+    """`sddl`'s DACL as Windows writes it back, so that it compares with what
+    an object reads back."""
+    attributes, descriptor = _security_attributes(w, sddl)
+    del attributes
+    try:
+        return _dacl_text(w, descriptor)
+    finally:
+        w.kernel.LocalFree(descriptor)
+
+
+def _object_dacl(w: Any, handle: Any) -> str:
+    """The DACL a station or desktop carries, as SDDL."""
+    which, needed = w.DWORD(0x00000004), w.DWORD()  # DACL_SECURITY_INFORMATION
+    w.user32.GetUserObjectSecurity(handle, w.ctypes.byref(which), None, 0,
+                                   w.ctypes.byref(needed))
+    buffer = w.ctypes.create_string_buffer(max(needed.value, 1))
+    if not w.user32.GetUserObjectSecurity(handle, w.ctypes.byref(which), buffer,
+                                          needed.value, w.ctypes.byref(needed)):
+        raise _named("GetUserObjectSecurity", w.error())
+    return _dacl_text(w, buffer)
+
+
 def _named(call: str, error: OSError) -> OSError:
     """`error`, its text prefixed with the call that raised it."""
     error.strerror = f"{call}: {error.strerror}"
@@ -454,12 +501,14 @@ class WindowsLaunchPlatform:
                 # Making a desktop in a station is checked against the
                 # station's DACL for the caller, not against the caller's
                 # handle. So the creator's logon SID is granted the station
-                # too, with WRITE_DAC, until the desktop is made; the station
+                # too, with WRITE_DAC and READ_CONTROL (to narrow it, and to
+                # read back that it was narrowed), until the desktop is made;
+                # the station
                 # is then narrowed to the run's logon SID alone, before
                 # anything runs in it. Measured on a hosted runner: with the
                 # run's logon SID alone, as the creator and as the run's
                 # logon, the desktop step was refused as access denied.
-                creator_access = spec.station_access | WRITE_DAC
+                creator_access = spec.station_access | WRITE_DAC | READ_CONTROL
                 attributes, descriptor = _security_attributes(
                     w, grant_sddl(logon_sid, spec.station_access,
                                   _creator_logon_sid(w), creator_access))
@@ -487,16 +536,24 @@ class WindowsLaunchPlatform:
                 held.close_station = True
                 station_name = INTERACTIVE_STATION
             assert spec.desktop_name is not None and spec.desktop_access is not None
-            attributes, descriptor = _security_attributes(
-                w, grant_sddl(logon_sid, spec.desktop_access))
+            desktop_sddl = grant_sddl(logon_sid, spec.desktop_access)
+            attributes, descriptor = _security_attributes(w, desktop_sddl)
             try:
                 held.desktop = self._in_station(held.station, lambda: w.user32.CreateDesktopW(
                     spec.desktop_name, None, None, 0, 0x1FF | 0x000F0000,
                     w.ctypes.byref(attributes)))
             finally:
                 w.kernel.LocalFree(descriptor)
+            # A desktop that already existed under the name is opened, not
+            # made, and keeps its own DACL; one this run made reads back as
+            # the plan's (measured).
+            if _object_dacl(w, held.desktop) != _planned_dacl(w, desktop_sddl):
+                raise OSError(DESKTOP_NOT_NEW)
             if spec.station is Station.PRIVATE:
-                self._narrow(held.station, grant_sddl(logon_sid, spec.station_access))
+                station_sddl = grant_sddl(logon_sid, spec.station_access)
+                self._narrow(held.station, station_sddl)
+                if _object_dacl(w, held.station) != _planned_dacl(w, station_sddl):
+                    raise OSError(STATION_NOT_NARROWED)
             held.name = f"{station_name}\\{spec.desktop_name}"
             return held
         except BaseException:

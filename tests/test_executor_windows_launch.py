@@ -40,6 +40,7 @@ from nornyx_forge.executor_launch import (
 )
 from nornyx_forge.executor_launcher import Outcome, launch
 from nornyx_forge.executor_windows_launch import (
+    DESKTOP_NOT_NEW,
     INHERITED_DESKTOP_REFUSED,
     INTERACTIVE_STATION,
     Logon,
@@ -140,11 +141,18 @@ def test_a_token_start_is_refused_the_inherited_desktop():
     assert "creator's window station and desktop" in INHERITED_DESKTOP_REFUSED
 
 
-def _private_station_fakes(monkeypatch, desktop_made=True):
-    """A platform whose API records the private station's calls."""
+def _private_station_fakes(monkeypatch, desktop_made=True, existing_desktop=False):
+    """A platform whose API records the private station's calls. Every object
+    reads back the DACL it was last given, or a foreign one for a desktop
+    that already existed."""
     from nornyx_forge import executor_windows_launch as module  # noqa: PLC0415
 
     calls = []
+    dacls = {}
+
+    def given(handle, sddl):
+        dacls[handle] = sddl
+        return handle
 
     def record(made, *call):
         calls.append(call)
@@ -152,15 +160,18 @@ def _private_station_fakes(monkeypatch, desktop_made=True):
 
     monkeypatch.setattr(module, "_security_attributes", lambda w, sddl: (sddl, sddl))
     monkeypatch.setattr(module, "_creator_logon_sid", lambda w: "S-1-5-5-0-9")
+    monkeypatch.setattr(module, "_planned_dacl", lambda w, sddl: sddl)
+    monkeypatch.setattr(module, "_object_dacl", lambda w, handle: dacls[handle])
     monkeypatch.setattr(WindowsLaunchPlatform, "_object_name",
                         lambda self, handle: "Service-0x0-1$")
     user32 = types.SimpleNamespace(
-        CreateWindowStationW=lambda name, flags, access, sa: record(
-            11, "station", name, flags, access, sa),
-        CreateDesktopW=lambda name, device, mode, flags, access, sa: record(
+        CreateWindowStationW=lambda name, flags, access, sa: given(record(
+            11, "station", name, flags, access, sa), sa),
+        CreateDesktopW=lambda name, device, mode, flags, access, sa: given(record(
             12 if desktop_made else 0, "desktop", name, sa),
-        SetUserObjectSecurity=lambda handle, which, descriptor: record(
-            True, "narrow", handle, which, descriptor),
+            "D:(A;;0x1ff;;;WD)" if existing_desktop else sa),
+        SetUserObjectSecurity=lambda handle, which, descriptor: given(handle, descriptor)
+        and record(True, "narrow", handle, which, descriptor),
         GetProcessWindowStation=lambda: 7,
         SetProcessWindowStation=lambda handle: record(True, "in station", handle),
         CloseDesktop=lambda handle: record(True, "close desktop", handle),
@@ -186,7 +197,7 @@ def test_a_private_station_grants_the_creator_only_until_its_desktop_is_made(mon
     run_only = "D:P(A;;0x37f;;;S-1-5-5-0-1)"
     desktop = platform.open_desktop(Logon(object()), plan, "S-1-5-5-0-1")
     assert calls == [
-        ("station", None, 1, 0x4037F, run_only + "(A;;0x4037f;;;S-1-5-5-0-9)"),
+        ("station", None, 1, 0x6037F, run_only + "(A;;0x6037f;;;S-1-5-5-0-9)"),
         ("in station", 11),
         ("desktop", "Default", "D:P(A;;0xc7;;;S-1-5-5-0-1)"),
         ("in station", 7),
@@ -205,6 +216,46 @@ def test_a_refused_desktop_step_names_its_call_and_closes_the_station(monkeypatc
         platform.open_desktop(Logon(object()), plan, "S-1-5-5-0-1")
     assert [call[0] for call in calls] == ["station", "in station", "desktop", "in station",
                                            "close station"]
+
+
+def test_a_desktop_that_already_existed_is_refused(monkeypatch):
+    """CreateDesktopW opens a desktop that already exists under the name, and
+    that desktop keeps its own DACL (measured: it returns a handle and sets no
+    error). So a desktop whose DACL does not read back as the plan's is
+    refused, before the station is narrowed or anything runs in it."""
+    platform, calls = _private_station_fakes(monkeypatch, existing_desktop=True)
+    plan = types.SimpleNamespace(desktop=desktop_plan(DesktopPolicy.PRIVATE_STATION, "r1"))
+    with pytest.raises(OSError, match="not one this run made"):
+        platform.open_desktop(Logon(object()), plan, "S-1-5-5-0-1")
+    assert [call[0] for call in calls] == ["station", "in station", "desktop", "in station",
+                                           "close desktop", "close station"]
+
+
+@on_windows
+def test_windows_an_existing_desktop_of_the_runs_name_is_refused():
+    """The per-run desktop's name is made beforehand, with Windows's default
+    DACL, in this process's own station; the run is then refused it."""
+    from nornyx_forge import executor_windows_launch as module  # noqa: PLC0415
+
+    platform = WindowsLaunchPlatform()
+    w = platform._w
+    logon_sid = module._creator_logon_sid(w)
+    plan = types.SimpleNamespace(desktop=desktop_plan(
+        DesktopPolicy.PER_RUN_DESKTOP_IN_INTERACTIVE_STATION, f"exists-{os.getpid()}"))
+    existing = w.user32.CreateDesktopW(plan.desktop.desktop_name, None, None, 0,
+                                       0x1FF | 0x000F0000, None)
+    assert existing, w.error()
+    try:
+        with pytest.raises(OSError, match="not one this run made") as refused:
+            platform.open_desktop(Logon(None), plan, logon_sid)
+        assert str(refused.value) == DESKTOP_NOT_NEW
+        fresh = desktop_plan(DesktopPolicy.PER_RUN_DESKTOP_IN_INTERACTIVE_STATION,
+                             f"fresh-{os.getpid()}")
+        made = platform.open_desktop(Logon(None), types.SimpleNamespace(desktop=fresh),
+                                     logon_sid)
+        platform.close_desktop(made)
+    finally:
+        w.user32.CloseDesktop(existing)
 
 
 def test_the_platform_exists_only_on_windows():
