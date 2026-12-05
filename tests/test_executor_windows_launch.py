@@ -31,6 +31,7 @@ from nornyx_forge.executor_contract import load_contract
 from nornyx_forge.executor_launch import (
     BATCH_LOGON_SID,
     INTERACTIVE_LOGON_SID,
+    MAX_COMMAND_LINE,
     Secret,
     TokenFacts,
     plan_launch,
@@ -40,6 +41,7 @@ from nornyx_forge.executor_windows_launch import (
     INTERACTIVE_STATION,
     Logon,
     WindowsLaunchPlatform,
+    check_token_command_line,
     grant_sddl,
     token_facts_of,
 )
@@ -94,8 +96,14 @@ def _environment(run_dir: Path, added=ADDED_NAMES) -> dict:
 
 def _plan(contract, run_dir: Path, run_id: str, script: str | None = None, timeout: int = 60,
           added=ADDED_NAMES):
-    args = (["-I", "-S", "-c", STUB_SOURCE, "PROVIDER_KEY"] if script is None
-            else ["-I", "-S", "-c", script])
+    """The stub runs from a copy in the run directory: its source is longer
+    than the command line a token start takes."""
+    if script is None:
+        stub = run_dir / "stub.py"
+        stub.write_text(STUB_SOURCE, encoding="utf-8")
+        args = ["-I", "-S", str(stub), "PROVIDER_KEY"]
+    else:
+        args = ["-I", "-S", "-c", script]
     return plan_launch(contract, run_id=run_id, runner="runner", image="provider",
                        arguments=args, working_directory="run_home",
                        environment=_environment(run_dir, added), timeout_seconds=timeout)
@@ -105,6 +113,13 @@ def _plan(contract, run_dir: Path, run_id: str, script: str | None = None, timeo
 
 def test_a_created_objects_dacl_grants_the_logon_sid_alone():
     assert grant_sddl("S-1-5-5-0-42", 0x37F) == "D:P(A;;0x37f;;;S-1-5-5-0-42)"
+
+
+def test_a_token_start_refuses_a_command_line_the_call_cannot_take():
+    check_token_command_line("a" * MAX_COMMAND_LINE)
+    with pytest.raises(OSError, match="CreateProcessWithTokenW takes at most 1023"):
+        check_token_command_line("a" * (MAX_COMMAND_LINE + 1))
+    assert len(STUB_SOURCE) > MAX_COMMAND_LINE  # why the stub runs from a file
 
 
 def test_the_platform_exists_only_on_windows():

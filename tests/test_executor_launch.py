@@ -174,11 +174,13 @@ def test_arguments_given_as_one_string_are_refused_not_split(arguments):
         "arguments is a sequence of arguments, not one string",)
 
 
-def test_a_command_line_windows_cannot_take_is_refused():
+def test_a_command_line_the_token_start_cannot_take_is_refused():
+    """The runner's process starts through CreateProcessWithTokenW, which
+    takes 1024 characters, not CreateProcess's 32766."""
     exe = len('"C:\\zf\\codex\\codex.exe" ')
-    assert len(_plan(arguments=["a" * (32_766 - exe)]).command_line) == 32_766
-    assert _refusal(arguments=["a" * (32_767 - exe)]) == (
-        "the command line is 32767 characters; Windows takes at most 32766",)
+    assert len(_plan(arguments=["a" * (1_023 - exe)]).command_line) == 1_023
+    assert _refusal(arguments=["a" * (1_024 - exe)]) == (
+        "the command line is 1024 characters; CreateProcessWithTokenW takes at most 1023",)
 
 
 def test_an_unknown_working_directory_is_refused():

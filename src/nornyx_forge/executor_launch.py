@@ -106,9 +106,20 @@ RUN_DESKTOP_ACCESS = 0x00C7
 #: the screen. The station is the run's own; nothing else is on it.
 RUN_STATION_ACCESS = 0x037F
 
-#: The longest command line CreateProcess takes, in characters, its NUL
-#: excluded.
-MAX_COMMAND_LINE = 32_766
+#: The longest command line a run may have, in characters, its NUL excluded.
+#: A runner's process is started under its own token, through
+#: CreateProcessWithTokenW, whose documentation limits the command line to
+#: 1024 characters. 1023 fits that limit whether or not it counts the NUL.
+#: CreateProcess's own limit, 32766, is not the one that applies.
+MAX_COMMAND_LINE = 1_023
+
+
+def command_line_problem(command_line: str) -> str | None:
+    """Why the token start cannot take `command_line`, or None if it can."""
+    if len(command_line) > MAX_COMMAND_LINE:
+        return (f"the command line is {len(command_line)} characters; "
+                f"CreateProcessWithTokenW takes at most {MAX_COMMAND_LINE}")
+    return None
 
 #: The most each of stdout and stderr is kept, in bytes; a platform truncates
 #: beyond it and says so.
@@ -388,9 +399,9 @@ def plan_launch(contract: ExecutorContract, *, run_id: str, runner: str, image: 
     command_line = ""
     if executable and all(isinstance(a, str) and not _has_nul(a) for a in args):
         command_line = windows_command_line((executable, *args))
-        if len(command_line) > MAX_COMMAND_LINE:
-            problems.append(f"the command line is {len(command_line)} characters; "
-                            f"Windows takes at most {MAX_COMMAND_LINE}")
+        too_long = command_line_problem(command_line)
+        if too_long is not None:
+            problems.append(too_long)
     if problems:
         raise LaunchRefused(problems)
 

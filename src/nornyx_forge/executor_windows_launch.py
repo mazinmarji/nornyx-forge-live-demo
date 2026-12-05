@@ -49,6 +49,7 @@ from nornyx_forge.executor_launch import (
     Secret,
     Station,
     TokenFacts,
+    command_line_problem,
 )
 
 LOGON32_LOGON_BATCH = 4
@@ -320,6 +321,15 @@ def _security_attributes(w: Any, sddl: str) -> tuple[Any, Any]:
     return attributes, descriptor
 
 
+def check_token_command_line(command_line: str) -> None:
+    """Refuse, before anything is made, a command line that
+    CreateProcessWithTokenW cannot take. The plan already refuses one; this
+    holds for a plan built any other way."""
+    problem = command_line_problem(command_line)
+    if problem is not None:
+        raise OSError(problem)
+
+
 def grant_sddl(logon_sid: str, mask: int) -> str:
     """A protected DACL granting `logon_sid` exactly `mask`, and no one else."""
     return f"D:P(A;;{mask:#x};;;{logon_sid})"
@@ -549,6 +559,8 @@ class WindowsLaunchPlatform:
         """Start the plan's process suspended: with `token` through
         CreateProcessWithTokenW, or, with None, as this process's own user
         through CreateProcessW (the harness's path, which needs no privilege)."""
+        if token is not None:
+            check_token_command_line(plan.command_line)
         w = self._w
         ends: list[Any] = []
         try:
