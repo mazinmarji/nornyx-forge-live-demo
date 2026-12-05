@@ -1141,6 +1141,16 @@ forbidden = {
     "src/nornyx_forge/gate_handoff.py": {
         "subprocess", "multiprocessing", "runpy", "importlib", "socket",
     },
+    # The executor observer only reads: its docstring says it creates no
+    # account, changes no right or ACL, starts no process and writes no file.
+    # It sits in layer.adapter, where starting a process is otherwise allowed,
+    # so the claim is made checkable here. Imports only, like the entries
+    # above: a Windows function reached through ctypes is not an import, and
+    # the observer's ctypes declarations are its whole list of such calls.
+    "src/nornyx_forge/executor_observer.py": {
+        "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
+        "tempfile", "urllib",
+    },
 }
 for relative, banned in forbidden.items():
     path = ROOT / relative
