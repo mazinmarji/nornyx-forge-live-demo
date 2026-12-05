@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-05T10:35:49Z",
-  "governed_input_digest": "sha256:1ab6ba1a613db843d403b783e73827445cc9b84b4df7d714546ee84e8ac17242",
+  "generated_at": "2026-12-05T12:46:19Z",
+  "governed_input_digest": "sha256:2037edfa28c73d48412dbe1617b73f1abffe63524be1f55782ae85132d87e256",
   "producer": "scripts/check_architecture.py",
   "report": {
     "checks": [
@@ -55,6 +55,7 @@
       "nornyx_forge.nornyx_runtime",
       "nornyx_forge.onboarding_app",
       "nornyx_forge.onboarding_serve",
+      "nornyx_forge.pe_imports",
       "nornyx_forge.plain_reasons",
       "nornyx_forge.policy",
       "nornyx_forge.produced_app_handoff",
@@ -108,6 +109,7 @@
       "module.nornyx_cli_adapter",
       "module.onboarding_app",
       "module.onboarding_serve",
+      "module.pe_imports",
       "module.persistence",
       "module.plain_reasons",
       "module.policy_adapter",
@@ -140,5 +142,5 @@
     "violations": []
   },
   "schema": "nornyx.forge.architecture_report.v1",
-  "subject_revision": "git:400707594a3ba0414ebcd38a42633af6b61ee33d"
+  "subject_revision": "git:12b6ac517ed86fa02a97767d917c1daeb0c07ca6"
 }

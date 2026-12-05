@@ -7,10 +7,27 @@ executor is in this repository.
 from __future__ import annotations
 
 import copy
+import hashlib
+from collections.abc import Callable, Mapping
 from typing import Any
 
-from nornyx_forge.executor_contract import PERSISTENT_FORBIDS, SEALED_FORBIDS, load_contract
-from nornyx_forge.executor_preflight import LaunchFacts, ObjectFacts, Observation, PrincipalFacts
+from pe_builder import build_image
+
+from nornyx_forge.executor_contract import (
+    PERSISTENT_FORBIDS,
+    SEALED_FORBIDS,
+    ExecutorContract,
+    load_contract,
+)
+from nornyx_forge.executor_preflight import (
+    LaunchFacts,
+    ModuleFacts,
+    ObjectFacts,
+    Observation,
+    PrincipalFacts,
+    loading_closure,
+)
+from nornyx_forge.pe_imports import AMD64
 
 DOMAIN = "S-1-5-21-1000-2000-3000"
 ADMIN = f"{DOMAIN}-500"
@@ -22,9 +39,32 @@ USERS = "S-1-5-32-545"
 ADMINISTRATORS = "S-1-5-32-544"
 SERVICE = "CodexSandboxProvisioning"
 
+SYSTEM = "C:\\Windows\\System32"
+
+#: The files the passing host's loading closures reach, by lower-cased path:
+#: each image's import and delay-import names. The provider imports a helper
+#: beside it, a system module, an API set and, by delay, another system module.
+FILES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "c:\\zf\\codex\\codex.exe": (("helper.dll", "KERNEL32.dll",
+                                  "api-ms-win-core-synch-l1-2-0.dll"), ("ole32.dll",)),
+    "c:\\zf\\codex\\helper.dll": (("kernel32.dll",), ()),
+    "c:\\zf\\tools\\probe.exe": (("KERNEL32.dll",), ()),
+    "c:\\windows\\system32\\kernel32.dll": (("ntdll.dll",), ()),
+    "c:\\windows\\system32\\ole32.dll": (("USER32.dll",), ()),
+}
+#: Their bytes: synthetic images whose tables name exactly those modules.
+IMAGES = {path: build_image(static, delayed) for path, (static, delayed) in FILES.items()}
+
+
+def sha256_of(path: str) -> str:
+    return hashlib.sha256(IMAGES[path.lower()]).hexdigest()
+
+
 GATE_SHA = "1" * 64
-PROVIDER_SHA = "2" * 64
+PROVIDER_SHA = sha256_of("c:\\zf\\codex\\codex.exe")
 SEED_SHA = "3" * 64
+HELPER_SHA = sha256_of("c:\\zf\\codex\\helper.dll")
+PROBE_SHA = sha256_of("c:\\zf\\tools\\probe.exe")
 
 DENIALS = ["SeDenyBatchLogonRight", "SeDenyNetworkLogonRight",
            "SeDenyRemoteInteractiveLogonRight", "SeDenyServiceLogonRight"]
@@ -59,7 +99,7 @@ def contract_document() -> dict[str, Any]:
     """An elevated-sandbox contract every rule admits."""
     rx = ["execute", "read"]
     return copy.deepcopy({
-        "schema": "nornyx.forge.executor_contract.v1",
+        "schema": "nornyx.forge.executor_contract.v2",
         "backend": "codex_elevated_sandbox",
         "desktop_policy": "per_run_desktop_in_interactive_station",
         "launch_context": {"session": "service", "elevated": True},
@@ -88,6 +128,12 @@ def contract_document() -> dict[str, Any]:
             {"id": "provider", "class": "provisioned", "kind": "file",
              "path": "C:\\zf\\codex\\codex.exe", "sha256": PROVIDER_SHA,
              "access": _rules({"runner": rx})},
+            {"id": "provider_helper", "class": "provisioned", "kind": "file",
+             "path": "C:\\zf\\codex\\helper.dll", "sha256": HELPER_SHA,
+             "access": _rules({"runner": rx})},
+            {"id": "probe", "class": "provisioned", "kind": "file",
+             "path": "C:\\zf\\tools\\probe.exe", "sha256": PROBE_SHA,
+             "access": _rules({"sandbox_offline": rx, "sandbox_online": rx})},
             {"id": "seed_config", "class": "sealed", "kind": "file",
              "path": "C:\\zf\\seeds\\config.toml", "sha256": SEED_SHA,
              "access": _rules(sealed=True)},
@@ -97,6 +143,11 @@ def contract_document() -> dict[str, Any]:
         "environment": {"names": ["PATH", "ProgramData", "SystemRoot", "TEMP", "TMP",
                                   "USERPROFILE"]},
         "services_absent": [SERVICE],
+        "images": [
+            {"object": "provider", "opened_by": "runner", "in_process_of": None},
+            {"object": "probe", "opened_by": "sandbox_offline", "in_process_of": None},
+            {"object": "probe", "opened_by": "sandbox_online", "in_process_of": None},
+        ],
     })
 
 
@@ -107,6 +158,7 @@ def gate_only_document() -> dict[str, Any]:
     doc["principals"] = [p for p in doc["principals"] if p["role"] not in
                          ("sandbox", "sandbox_group")]
     doc["services_absent"] = []
+    doc["images"] = [i for i in doc["images"] if i["opened_by"] == "runner"]
     for obj in doc["objects"]:
         obj["access"] = [r for r in obj["access"] if r["principal"] == "runner"]
     return doc
@@ -117,10 +169,40 @@ def contract():
 
 
 #: The directories above the persistent objects, as the contract spells them.
-ANCESTORS = ("C:\\", "C:\\zf", "C:\\zf\\codex", "C:\\zf\\gate", "C:\\zf\\seeds")
+ANCESTORS = ("C:\\", "C:\\zf", "C:\\zf\\codex", "C:\\zf\\gate", "C:\\zf\\seeds",
+             "C:\\zf\\tools")
 
 SIDS = {"admin": ADMIN, "runner": RUNNER, "sandbox_offline": SANDBOX_OFFLINE,
         "sandbox_online": SANDBOX_ONLINE, "sandbox_group": SANDBOX_GROUP}
+
+#: The accounts that open an image.
+OPENERS = (RUNNER, SANDBOX_OFFLINE, SANDBOX_ONLINE)
+
+
+def module_facts(path: str, files: Mapping[str, Any] = FILES) -> ModuleFacts:
+    """What the passing host holds at `path`."""
+    entry = files.get(path.lower())
+    if entry is None:
+        return ModuleFacts(exists=False)
+    static, delayed = entry
+    # A known path keeps its image's digest; any other is built from its tables.
+    data = IMAGES.get(path.lower()) or build_image(static, delayed)
+    return ModuleFacts(exists=True, kind="file", sha256=hashlib.sha256(data).hexdigest(),
+                       image=True,
+                       machine=AMD64, static=tuple(static), delayed=tuple(delayed),
+                       access={sid: READ_EXECUTE for sid in OPENERS})
+
+
+def observe_modules(c: ExecutorContract,
+                    look: Callable[[str], ModuleFacts] = module_facts) -> dict[str, ModuleFacts]:
+    """The module facts an observer records: every path the closure looks at."""
+    seen: dict[str, ModuleFacts] = {}
+
+    def recording(path: str) -> ModuleFacts:
+        return seen.setdefault(path.lower(), look(path))
+
+    loading_closure(c, SYSTEM, recording)
+    return seen
 
 
 def passing_observation() -> Observation:
@@ -158,6 +240,11 @@ def passing_observation() -> Observation:
             "tools": ObjectFacts(exists=True, kind="directory", access=dict(readable)),
             "provider": ObjectFacts(exists=True, kind="file", sha256=PROVIDER_SHA,
                                     access=dict(every, **{RUNNER: READ_EXECUTE})),
+            "provider_helper": ObjectFacts(exists=True, kind="file", sha256=HELPER_SHA,
+                                           access=dict(every, **{RUNNER: READ_EXECUTE})),
+            "probe": ObjectFacts(exists=True, kind="file", sha256=PROBE_SHA,
+                                 access=dict(every, **{SANDBOX_OFFLINE: READ_EXECUTE,
+                                                       SANDBOX_ONLINE: READ_EXECUTE})),
             "seed_config": ObjectFacts(exists=True, kind="file", sha256=SEED_SHA,
                                        access=dict(every)),
             "run_home": ObjectFacts(exists=False),
@@ -167,4 +254,6 @@ def passing_observation() -> Observation:
         # and execute the directories above the objects, and no more.
         ancestors={path: {sid: READ_EXECUTE for sid in SIDS.values() if sid != ADMIN}
                    for path in ANCESTORS},
+        system_directory=SYSTEM,
+        files=observe_modules(contract()),
     )

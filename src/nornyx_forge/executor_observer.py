@@ -57,7 +57,16 @@ HOW EACH FACT IS READ:
               plain directory reads as unobserved for every principal: a
               reparse point there means the path names something whose own
               ancestors were never read;
-  services    present when the service control manager opens it by name.
+  services    present when the service control manager opens it by name;
+  modules     every path each image's loading closure looks at, which
+              `executor_preflight.loading_closure` itself names: the observer
+              walks the closure with a reader of this host, so it reads
+              exactly the paths the preflight judges. Each is opened as an
+              object is, shared for reading only, and read whole; its SHA-256
+              and its import tables are taken from those same bytes, so the
+              tables judged are those of the digest recorded. The access read
+              is that of each account that opens an image. The system
+              directory is the one this process's own system calls report.
 
 THE LOGON SIDS. Authz computes a SID's groups from the account database and
 the always-present well-known SIDs. It does not add the SIDs a logon itself
@@ -97,7 +106,15 @@ from nornyx_forge.executor_contract import (
     Role,
     StateClass,
 )
-from nornyx_forge.executor_preflight import LaunchFacts, ObjectFacts, Observation, PrincipalFacts
+from nornyx_forge.executor_preflight import (
+    LaunchFacts,
+    ModuleFacts,
+    ObjectFacts,
+    Observation,
+    PrincipalFacts,
+    loading_closure,
+)
+from nornyx_forge.pe_imports import ImageRefused, read_imports
 
 LOCAL = "S-1-2-0"
 LOCAL_ACCOUNT = "S-1-5-113"
@@ -159,6 +176,8 @@ class Examined:
     sha256: str | None = None
     #: The effective access mask of each subject's SID; None where unread.
     access: Mapping[str, int | None] = field(default_factory=dict)
+    #: A file's whole content, where it was asked for.
+    content: bytes | None = None
 
 
 class Host(Protocol):
@@ -176,6 +195,8 @@ class Host(Protocol):
     def profile_present(self, sid: str) -> bool: ...
     def examine(self, path: str, *, digest: bool, subjects: Sequence[Subject]) -> Examined: ...
     def service_present(self, name: str) -> bool: ...
+    def system_directory(self) -> str: ...
+    def module(self, path: str, *, subjects: Sequence[Subject]) -> Examined: ...
 
 
 T = TypeVar("T")
@@ -218,8 +239,40 @@ def observe(contract: ExecutorContract, host: Host) -> Observation:
         ancestors[path] = {s.sid: seen.access.get(s.sid) if seen is not None and plain else None
                            for s in others}
     services = {name: _service(host, name) for name in contract.services_absent}
+    system = _read(host.system_directory)
+    files: dict[str, ModuleFacts] = {}
+    if system is not None:
+        openers = tuple(subjects[pid] for pid in sorted({i.opened_by for i in contract.images}))
+
+        def look(path: str) -> ModuleFacts:
+            key = path.lower()
+            if key not in files:
+                files[key] = _module(host, path, openers)
+            return files[key]
+
+        loading_closure(contract, system, look)
     return Observation(launch=launch, principals=principals, objects=objects,
-                       services=services, ancestors=ancestors)
+                       services=services, ancestors=ancestors, system_directory=system,
+                       files=files)
+
+
+def _module(host: Host, path: str, subjects: tuple[Subject, ...]) -> ModuleFacts:
+    seen = _read(lambda: host.module(path, subjects=subjects))
+    if seen is None:
+        return ModuleFacts()
+    if not seen.exists:
+        return ModuleFacts(exists=False)
+    access = {s.sid: seen.access.get(s.sid) for s in subjects}
+    if seen.kind != FILE or seen.content is None:
+        return ModuleFacts(exists=True, kind=seen.kind, access=access)
+    sha256 = hashlib.sha256(seen.content).hexdigest()
+    try:
+        imports = read_imports(seen.content)
+    except ImageRefused:
+        return ModuleFacts(exists=True, kind=FILE, sha256=sha256, image=False, access=access)
+    return ModuleFacts(exists=True, kind=FILE, sha256=sha256, image=True,
+                       machine=imports.machine, static=imports.static,
+                       delayed=imports.delayed, access=access)
 
 
 def _examine(host: Host, path: str, digest: bool,
@@ -670,10 +723,26 @@ class WindowsHost:
 
     # -- objects -------------------------------------------------------------
 
-    def examine(self, path: str, *, digest: bool, subjects: Sequence[Subject]) -> Examined:
+    def system_directory(self) -> str:
         w = self._w
-        access = 0x0080 | 0x00020000 | (0x0001 if digest else 0)
-        share = 0x1 if digest else 0x7
+        buffer = w.ctypes.create_unicode_buffer(32768)
+        length = w.kernel.GetSystemDirectoryW(buffer, len(buffer))
+        if not length or length >= len(buffer):
+            raise w.error()
+        return buffer.value
+
+    def module(self, path: str, *, subjects: Sequence[Subject]) -> Examined:
+        return self._open(path, digest=False, content=True, subjects=subjects)
+
+    def examine(self, path: str, *, digest: bool, subjects: Sequence[Subject]) -> Examined:
+        return self._open(path, digest=digest, content=False, subjects=subjects)
+
+    def _open(self, path: str, *, digest: bool, content: bool,
+              subjects: Sequence[Subject]) -> Examined:
+        w = self._w
+        reads = digest or content
+        access = 0x0080 | 0x00020000 | (0x0001 if reads else 0)
+        share = 0x1 if reads else 0x7
         flags = 0x02000000 | 0x00200000  # BACKUP_SEMANTICS, OPEN_REPARSE_POINT
         handle = w.kernel.CreateFileW(path, access, share, None, 3, flags, None)
         if handle == w.INVALID_HANDLE_VALUE:
@@ -691,6 +760,7 @@ class WindowsHost:
                 kind = DIRECTORY
             else:
                 kind = FILE
+            data = self._content(handle) if content and kind == FILE else None
             sha256 = self._hash(handle) if digest and kind == FILE else None
             descriptor = w.c_void_p()
             code = w.advapi.GetSecurityInfo(handle, 1, 0x1 | 0x2 | 0x4, None, None, None, None,
@@ -706,9 +776,21 @@ class WindowsHost:
                         masks[subject.sid] = None
             finally:
                 w.kernel.LocalFree(descriptor)
-            return Examined(exists=True, kind=kind, sha256=sha256, access=masks)
+            return Examined(exists=True, kind=kind, sha256=sha256, access=masks, content=data)
         finally:
             w.kernel.CloseHandle(handle)
+
+    def _content(self, handle: Any) -> bytes:
+        w = self._w
+        parts: list[bytes] = []
+        chunk = w.ctypes.create_string_buffer(1 << 20)
+        read = w.DWORD()
+        while True:
+            if not w.kernel.ReadFile(handle, chunk, len(chunk), w.ctypes.byref(read), None):
+                raise w.error()
+            if not read.value:
+                return b"".join(parts)
+            parts.append(w.ctypes.string_at(chunk, read.value))
 
     def _hash(self, handle: Any) -> str:
         w = self._w
@@ -818,6 +900,7 @@ def _windows_api() -> Any:
     declare(kernel.CreateFileW, HANDLE, LPCWSTR, DWORD, DWORD, c_void_p, DWORD, DWORD, HANDLE)
     declare(kernel.GetFileInformationByHandle, BOOL, HANDLE, P(BY_HANDLE_FILE_INFORMATION))
     declare(kernel.ReadFile, BOOL, HANDLE, c_void_p, DWORD, P(DWORD), c_void_p)
+    declare(kernel.GetSystemDirectoryW, ctypes.c_uint, wintypes.LPWSTR, ctypes.c_uint)
     declare(advapi.OpenProcessToken, BOOL, HANDLE, DWORD, P(HANDLE))
     declare(advapi.GetTokenInformation, BOOL, HANDLE, ctypes.c_int, c_void_p, DWORD, P(DWORD))
     declare(advapi.ConvertStringSidToSidW, BOOL, LPCWSTR, P(c_void_p))

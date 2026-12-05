@@ -29,7 +29,31 @@ WHAT IS COMPARED:
                   deleting it through its parent, so each directory above it
                   is observed on its own;
   run state       no run object exists;
-  services        no service the contract names as absent is present.
+  services        no service the contract names as absent is present;
+  loading         each image's loading closure, as `loading_closure` walks it.
+
+THE LOADING CLOSURE. For each image the contract names, the modules its
+import and delay-import tables name, and theirs, are found where the loader
+looks: the importing module's own directory, the directory of its process's
+executable, and the system directory. Every one of those directories is
+looked in, not only the first that holds the name, since which one the loader
+takes depends on how the module was loaded; looking in all of them can only
+find more modules, never fewer. Then:
+  - a module found outside the system directory must be one of the contract's
+    persistent files, the payload manifest, and have its digest: the tables
+    read are those of the bytes the contract names. Such a module is followed;
+  - a module found in the system directory is the system's. It is not
+    followed: its own tables are the system's build, and some of them name
+    modules a given build does not ship;
+  - a name found in no directory refuses, unless it is an API set, which the
+    loader resolves through its schema and not as a file;
+  - the account that opens the image must be able to read and execute every
+    module, system modules included, by effective access;
+  - every module followed must be a 64-bit image for the machine its process
+    runs, since a 32-bit process loads from another system directory.
+What it does not cover: export forwarders, a module a process loads by name
+that the contract does not name as an image, the restricting SIDs of a
+restricted token, and anything a system module itself loads.
 
 THE REPORT IS DIGEST-BOUND. It names the contract's SHA-256 and holds the
 observation and its SHA-256, and `report_sha256` is taken over the report's
@@ -46,7 +70,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -57,12 +81,21 @@ from nornyx_forge.executor_contract import (
     ANCESTOR_FORBIDDEN_MASK,
     PERSISTENT,
     ExecutorContract,
+    Image,
     Kind,
     StateClass,
     canonical_json,
 )
+from nornyx_forge.pe_imports import AMD64, ARM64, is_api_set
 
-REPORT_SCHEMA = "nornyx.forge.executor_preflight_report.v1"
+REPORT_SCHEMA = "nornyx.forge.executor_preflight_report.v2"
+
+#: What loading a module needs of the account that opens it: its data,
+#: extended attributes and attributes read, and execute.
+LOAD_MASK = ACCESS_MASKS["read"][0] | ACCESS_MASKS["execute"][0]
+
+#: The machines whose modules the closure follows.
+MACHINES = frozenset({AMD64, ARM64})
 
 
 class Code(str, Enum):
@@ -85,6 +118,13 @@ class Code(str, Enum):
     ANCESTOR_ACCESS = "ANCESTOR_ACCESS"
     RUN_STATE_PRESENT = "RUN_STATE_PRESENT"
     SERVICE_PRESENT = "SERVICE_PRESENT"
+    MODULE_ABSENT = "MODULE_ABSENT"
+    MODULE_NOT_IMAGE = "MODULE_NOT_IMAGE"
+    MODULE_MACHINE = "MODULE_MACHINE"
+    MODULE_DIGEST = "MODULE_DIGEST"
+    MODULE_ACCESS = "MODULE_ACCESS"
+    MODULE_UNDECLARED = "MODULE_UNDECLARED"
+    MODULE_UNRESOLVED = "MODULE_UNRESOLVED"
 
 
 @dataclass(frozen=True)
@@ -115,6 +155,21 @@ class ObjectFacts:
 
 
 @dataclass(frozen=True)
+class ModuleFacts:
+    exists: bool | None = None
+    kind: str | None = None
+    #: The SHA-256 of the bytes whose tables were read.
+    sha256: str | None = None
+    #: Whether those bytes are an image whose import tables could be read.
+    image: bool | None = None
+    machine: int | None = None
+    static: tuple[str, ...] | None = None
+    delayed: tuple[str, ...] | None = None
+    #: The effective access mask granted to each opening account's SID.
+    access: Mapping[str, int | None] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class Observation:
     launch: LaunchFacts = LaunchFacts()
     #: Keyed by principal SID.
@@ -126,6 +181,12 @@ class Observation:
     #: Keyed by each of the contract's protected ancestors, as it spells them:
     #: the effective access mask granted to each principal SID.
     ancestors: Mapping[str, Mapping[str, int | None]] = field(default_factory=dict)
+    system_directory: str | None = None
+    #: Keyed by path, in lower case: every file the loading closure looked at.
+    files: Mapping[str, ModuleFacts] = field(default_factory=dict)
+
+    def module(self, path: str) -> ModuleFacts:
+        return self.files.get(path.lower(), ModuleFacts())
 
     def as_document(self) -> dict[str, Any]:
         def names(value: frozenset[str] | None) -> list[str] | None:
@@ -149,6 +210,15 @@ class Observation:
             "ancestors": {
                 path: {sid: mask for sid, mask in sorted(masks.items())}
                 for path, masks in sorted(self.ancestors.items())
+            },
+            "system_directory": self.system_directory,
+            "files": {
+                path: {"exists": m.exists, "kind": m.kind, "sha256": m.sha256,
+                       "image": m.image, "machine": m.machine,
+                       "static": None if m.static is None else list(m.static),
+                       "delayed": None if m.delayed is None else list(m.delayed),
+                       "access": {sid: mask for sid, mask in sorted(m.access.items())}}
+                for path, m in sorted(self.files.items())
             },
         }
 
@@ -190,6 +260,9 @@ def evaluate(contract: ExecutorContract, observation: Observation) -> dict[str, 
         present = observation.services.get(name)
         if f.observed(present, f"service {name}", "whether it is present") and present:
             f.add(Code.SERVICE_PRESENT, f"service {name}", "is present and must be absent")
+    if f.observed(observation.system_directory, "loading closure", "the system directory"):
+        f.items.extend(loading_closure(contract, observation.system_directory,
+                                       observation.module))
     findings = sorted(f.items, key=lambda x: (x.subject, x.code.value, x.detail))
     document = observation.as_document()
     return {
@@ -295,6 +368,108 @@ def _ancestor(contract: ExecutorContract, path: str, masks: Mapping[str, int | N
         if mask & ANCESTOR_FORBIDDEN_MASK:
             f.add(Code.ANCESTOR_ACCESS, subject,
                   f"{principal.id} may delete, rename or re-permission what is under it")
+
+
+def _parent(path: str) -> str:
+    return path.rpartition("\\")[0]
+
+
+def _unique(names: Sequence[str]) -> list[str]:
+    """Each name once, compared without letter case, as first spelled."""
+    out: dict[str, str] = {}
+    for name in names:
+        out.setdefault(name.lower(), name)
+    return list(out.values())
+
+
+def loading_closure(contract: ExecutorContract, system_directory: str,
+                    look: Callable[[str], ModuleFacts]) -> list[Finding]:
+    """Every finding about the contract's images' loading closures.
+
+    `look` answers the facts of one path. The observer passes one that reads
+    the host and the preflight one that reads an observation, so both walk
+    the same paths: the observer reads exactly what the preflight judges."""
+    findings: list[Finding] = []
+    for image in contract.images:
+        findings.extend(_closure(contract, image, system_directory.rstrip("\\"), look))
+    return findings
+
+
+def _closure(contract: ExecutorContract, image: Image, system: str,
+             look: Callable[[str], ModuleFacts]) -> list[Finding]:
+    f = _Findings()
+    subject = f"image {image.object} as {image.opened_by}"
+    sid = contract.principal(image.opened_by).sid
+    manifest = {o.path.lower(): o for o in contract.objects
+                if o.state in PERSISTENT and o.kind is Kind.FILE}
+    root = contract.object(image.object).path
+    executable = contract.object(image.in_process_of).path if image.in_process_of else root
+    process = look(executable)
+    machine = process.machine if process.image else None
+    queue, seen = [root], {root.lower()}
+    while queue:
+        path = queue.pop(0)
+        m = look(path)
+        if not f.observed(m.exists, subject, f"whether {path} exists"):
+            continue
+        if not m.exists:
+            f.add(Code.MODULE_ABSENT, subject, f"{path} does not exist")
+            continue
+        if not f.observed(m.kind, subject, f"the kind of {path}"):
+            continue
+        if m.kind != Kind.FILE.value:
+            f.add(Code.MODULE_NOT_IMAGE, subject, f"{path} is a {m.kind}, not a file")
+            continue
+        mask = m.access.get(sid)
+        if f.observed(mask, subject, f"the effective access of {image.opened_by} to {path}"):
+            if mask & LOAD_MASK != LOAD_MASK:
+                f.add(Code.MODULE_ACCESS, subject,
+                      f"{image.opened_by} cannot read and execute {path}")
+        declared = manifest.get(path.lower())
+        if declared is not None and declared.sha256 is not None:
+            if f.observed(m.sha256, subject, f"the sha256 of {path}"):
+                if m.sha256 != declared.sha256:
+                    f.add(Code.MODULE_DIGEST, subject,
+                          f"the tables of {path} were read from bytes the contract does "
+                          "not name")
+        if path.lower() != root.lower() and _parent(path).lower() == system.lower():
+            continue  # the system's own module: checked for access, not followed
+        if not f.observed(m.image, subject, f"whether {path} is an image"):
+            continue
+        if not m.image or m.static is None or m.delayed is None:
+            f.add(Code.MODULE_NOT_IMAGE, subject, f"the import tables of {path} cannot be read")
+            continue
+        if m.machine not in MACHINES:
+            f.add(Code.MODULE_MACHINE, subject, f"{path} is not a 64-bit image")
+            continue
+        if machine is not None and m.machine != machine:
+            f.add(Code.MODULE_MACHINE, subject,
+                  f"{path} is built for another machine than {executable}")
+        for name in sorted(_unique((*m.static, *m.delayed)), key=str.lower):
+            directories = _unique((_parent(path), _parent(executable), system))
+            found = False
+            for directory in directories:
+                candidate = f"{directory}\\{name}"
+                c = look(candidate)
+                if not f.observed(c.exists, subject, f"whether {candidate} exists"):
+                    found = True
+                    continue
+                if not c.exists:
+                    continue
+                found = True
+                if directory.lower() != system.lower() and candidate.lower() not in manifest:
+                    f.add(Code.MODULE_UNDECLARED, subject,
+                          f"{candidate}, which {path} imports, is not one of the contract's "
+                          "files")
+                    continue
+                if candidate.lower() not in seen:
+                    seen.add(candidate.lower())
+                    queue.append(candidate)
+            if not found and not is_api_set(name):
+                f.add(Code.MODULE_UNRESOLVED, subject,
+                      f"{name}, which {path} imports, is in none of "
+                      f"{', '.join(directories)}")
+    return f.items
 
 
 def report_bytes(report: Mapping[str, Any]) -> bytes:

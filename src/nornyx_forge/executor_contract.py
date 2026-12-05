@@ -3,8 +3,9 @@
 WHAT THIS IS. A declarative contract for one Windows executor, and the
 checker that admits a contract document or refuses it with every reason it
 finds. It names the principals and what each must be, the objects the run
-depends on, the run's environment names, the inner-sandbox backend and the
-desktop policy the launch uses. It starts nothing and reads nothing from the
+depends on, the images a run starts and who starts each, the run's
+environment names, the inner-sandbox backend and the desktop policy the
+launch uses. It starts nothing and reads nothing from the
 host: `executor_preflight` compares a contract with what an observer read.
 
 THE SCHEMA IS PUBLIC; THE INSTANCE IS NOT. Paths, account names, SIDs and a
@@ -47,7 +48,20 @@ RULES A CONTRACT MUST MEET, beyond its shape:
   - every persistent file carries its SHA-256, and a run object carries
     neither digest nor rules, since it must not exist;
   - no proxy variable is among the run's environment names: a proxy in the
-    environment is one way Codex rejects a sealed seed.
+    environment is one way Codex rejects a sealed seed;
+  - every image a run starts is a provisioned file, opened by a runner or a
+    sandbox account whose access rule on it requires read and execute; and
+    with the elevated sandbox, at least one image is opened by a sandbox
+    account, since the confined command is a process of its own.
+
+THE IMAGES ARE THE ROOTS OF THE LOADING CLOSURE. Each names a provisioned
+file, the account that opens it, and, for a module a process loads by name at
+run time (an extension module, say), the image whose process loads it, since
+that process's directory is where the loader searches. The preflight follows
+every image's import tables from there (`executor_preflight.loading_closure`):
+every module they reach outside the system directory must be one of the
+contract's persistent files, the payload manifest. A module a process loads
+by name is not in any table, so it is in the closure only if it is named here.
 
 A PERSISTENT OBJECT IS ALSO HELD BY THE DIRECTORIES ABOVE IT. Windows deletes
 or renames an object through its own DELETE right or through its parent's
@@ -76,7 +90,7 @@ from typing import Any
 
 from nornyx_forge.governed_run_acceptance import Backend
 
-SCHEMA = "nornyx.forge.executor_contract.v1"
+SCHEMA = "nornyx.forge.executor_contract.v2"
 
 
 class StateClass(str, Enum):
@@ -227,6 +241,17 @@ class ExecutorObject:
 
 
 @dataclass(frozen=True)
+class Image:
+    """An image a run starts or loads, and the account that opens it."""
+
+    object: str
+    opened_by: str
+    #: The image whose process loads this one by name; None for an image that
+    #: is its own process's executable.
+    in_process_of: str | None
+
+
+@dataclass(frozen=True)
 class LaunchContext:
     session: Session
     elevated: bool
@@ -241,10 +266,14 @@ class ExecutorContract:
     objects: tuple[ExecutorObject, ...]
     environment_names: tuple[str, ...]
     services_absent: tuple[str, ...]
+    images: tuple[Image, ...]
     sha256: str
 
     def principal(self, principal_id: str) -> Principal:
         return next(p for p in self.principals if p.id == principal_id)
+
+    def object(self, object_id: str) -> ExecutorObject:
+        return next(o for o in self.objects if o.id == object_id)
 
     @property
     def administrative(self) -> Principal:
@@ -360,11 +389,12 @@ class _Reader:
 
 
 _TOP = frozenset({"schema", "backend", "desktop_policy", "launch_context", "principals",
-                  "objects", "environment", "services_absent"})
+                  "objects", "environment", "services_absent", "images"})
 _PRINCIPAL = frozenset({"id", "role", "sid", "enabled", "member_of", "not_member_of",
                         "rights_held", "rights_absent"})
 _OBJECT = frozenset({"id", "class", "kind", "path", "sha256", "access"})
 _RULE = frozenset({"principal", "required", "forbidden"})
+_IMAGE = frozenset({"object", "opened_by", "in_process_of"})
 
 
 def load_contract(document: Any) -> ExecutorContract:
@@ -402,6 +432,7 @@ def load_contract(document: Any) -> ExecutorContract:
         folded_services[name.lower()] = name
 
     _rules(r, principals, objects, backend, services)
+    images = _images(r, top.get("images"), principals, objects, backend)
     if r.problems:
         raise ContractRefused(r.problems)
     return ExecutorContract(
@@ -412,6 +443,7 @@ def load_contract(document: Any) -> ExecutorContract:
         objects=objects,
         environment_names=tuple(sorted(env_names)),
         services_absent=tuple(sorted(services)),
+        images=images,
         sha256=contract_sha256(document),
     )
 
@@ -572,3 +604,52 @@ def _rules(r: _Reader, principals: tuple[Principal, ...], objects: tuple[Executo
             missing = must_forbid - rule.forbidden
             if missing:
                 r.fail(where, f"must forbid {', '.join(sorted(missing))} to {pid!r}")
+
+
+def _images(r: _Reader, value: Any, principals: tuple[Principal, ...],
+            objects: tuple[ExecutorObject, ...], backend: Backend | None) -> tuple[Image, ...]:
+    if not isinstance(value, list) or not value:
+        r.fail("images", "must be a non-empty list: a run starts at least one image")
+        return ()
+    roles = {p.id: p.role for p in principals}
+    by_id = {o.id: o for o in objects}
+    out: list[Image] = []
+    pairs: set[tuple[str, str]] = set()
+    for index, raw in enumerate(value):
+        where = f"images[{index}]"
+        i = r.mapping(raw, where, _IMAGE)
+        oid = r.text(i.get("object"), f"{where}.object", _ID)
+        opener = r.text(i.get("opened_by"), f"{where}.opened_by", _ID)
+        host = i.get("in_process_of")
+        if host is not None:
+            host = r.text(host, f"{where}.in_process_of", _ID)
+        o = by_id.get(oid)
+        if oid and o is None:
+            r.fail(f"{where}.object", f"{oid!r} is not an object of this contract")
+        elif o is not None and (o.state is not StateClass.PROVISIONED or o.kind is not Kind.FILE):
+            r.fail(f"{where}.object", f"{oid!r} is not a provisioned file")
+        if opener and roles.get(opener) not in ACCOUNT_ROLES:
+            r.fail(f"{where}.opened_by", f"{opener!r} is not a runner or sandbox account "
+                                         "of this contract")
+        elif o is not None:
+            rule = next((x for x in o.access if x.principal == opener), None)
+            if rule is None or not {"read", "execute"} <= rule.required:
+                r.fail(where, f"{oid!r} must require read and execute for {opener!r}, "
+                              "who opens it")
+        if (oid, opener) in pairs:
+            r.fail(where, f"{oid!r} opened by {opener!r} is listed twice")
+        pairs.add((oid, opener))
+        out.append(Image(object=oid, opened_by=opener, in_process_of=host))
+    own = {(i.object, i.opened_by) for i in out if i.in_process_of is None}
+    for index, image in enumerate(out):
+        if image.in_process_of is None:
+            continue
+        if (image.in_process_of, image.opened_by) not in own:
+            r.fail(f"images[{index}].in_process_of",
+                   f"{image.in_process_of!r} is not an image {image.opened_by!r} opens as "
+                   "its own process's executable")
+    if backend is Backend.CODEX_ELEVATED and not any(
+            roles.get(i.opened_by) is Role.SANDBOX for i in out):
+        r.fail("images", "Codex's elevated sandbox starts its command as a sandbox account, "
+                         "so a sandbox account must open at least one image")
+    return tuple(out)

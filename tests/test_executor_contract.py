@@ -43,6 +43,19 @@ def test_an_elevated_sandbox_contract_is_admitted_as_written() -> None:
     assert all("read" in rule.forbidden for rule in seed.access)
     assert c.services_absent == ("CodexSandboxProvisioning",)
     assert "PATH" in c.environment_names
+    assert [(i.object, i.opened_by, i.in_process_of) for i in c.images] == [
+        ("provider", "runner", None), ("probe", "sandbox_offline", None),
+        ("probe", "sandbox_online", None)]
+    assert c.object("probe").path.endswith("probe.exe")
+
+
+def test_a_module_loaded_by_name_names_the_image_whose_process_loads_it() -> None:
+    doc = contract_document()
+    doc["images"].append({"object": "provider_helper", "opened_by": "runner",
+                          "in_process_of": "provider"})
+    image = load_contract(doc).images[-1]
+    assert (image.object, image.opened_by, image.in_process_of) == (
+        "provider_helper", "runner", "provider")
 
 
 def test_a_gate_only_contract_needs_no_sandbox_principal_and_no_service() -> None:
@@ -50,6 +63,7 @@ def test_a_gate_only_contract_needs_no_sandbox_principal_and_no_service() -> Non
     assert c.backend is Backend.GATE_PRINCIPAL_ONLY
     assert {p.role for p in c.principals} == {Role.ADMINISTRATIVE, Role.RUNNER}
     assert c.services_absent == ()
+    assert [i.opened_by for i in c.images] == ["runner"]
 
 
 def test_the_digest_is_the_canonical_json_sha256() -> None:
@@ -89,8 +103,55 @@ Edit = Callable[[dict[str, Any]], Any]
 REFUSALS: list[tuple[str, Edit, str]] = [
     ("unknown key", lambda d: d.update(extra=1), "unknown key 'extra'"),
     ("missing key", lambda d: d.pop("desktop_policy"), "missing key 'desktop_policy'"),
-    ("other schema", lambda d: d.update(schema="nornyx.forge.executor_contract.v2"),
+    # A first-version document names no images, so it is not admitted as
+    # this version under another label.
+    ("earlier schema", lambda d: d.update(schema="nornyx.forge.executor_contract.v1"),
      "schema: must be"),
+    ("no images", lambda d: d.update(images=[]), "images: must be a non-empty list"),
+    ("images not a list", lambda d: d.update(images={}), "images: must be a non-empty list"),
+    ("image with an unknown key", lambda d: d["images"][0].update(args=[]),
+     "unknown key 'args'"),
+    ("image without its process key", lambda d: d["images"][0].pop("in_process_of"),
+     "missing key 'in_process_of'"),
+    ("image of an unknown object", lambda d: d["images"][0].update(object="nothing"),
+     "'nothing' is not an object of this contract"),
+    ("image of a directory", lambda d: d["images"][0].update(object="tools"),
+     "'tools' is not a provisioned file"),
+    ("image of a sealed seed", lambda d: d["images"][0].update(object="seed_config"),
+     "'seed_config' is not a provisioned file"),
+    ("image opened by the administrative principal",
+     lambda d: d["images"][0].update(opened_by="admin"),
+     "'admin' is not a runner or sandbox account"),
+    ("image opened by the sandbox group",
+     lambda d: d["images"][1].update(opened_by="sandbox_group"),
+     "'sandbox_group' is not a runner or sandbox account"),
+    ("image opened by an unknown principal",
+     lambda d: d["images"][0].update(opened_by="nobody"),
+     "'nobody' is not a runner or sandbox account"),
+    ("image its opener may not execute",
+     lambda d: _rule(d, "provider", "runner").update(required=["read"]),
+     "'provider' must require read and execute for 'runner'"),
+    ("image its opener may not read",
+     lambda d: _rule(d, "probe", "sandbox_online").update(required=["execute"]),
+     "'probe' must require read and execute for 'sandbox_online'"),
+    ("one image and opener twice", lambda d: d["images"].append(dict(d["images"][0])),
+     "'provider' opened by 'runner' is listed twice"),
+    ("loaded into a process that is no image",
+     lambda d: d["images"].append({"object": "provider_helper", "opened_by": "runner",
+                                   "in_process_of": "gate"}),
+     "'gate' is not an image 'runner' opens as its own process's executable"),
+    ("loaded into another account's process",
+     lambda d: d["images"][1].update(in_process_of="provider"),
+     "'provider' is not an image 'sandbox_offline' opens"),
+    ("loaded into a process that is itself loaded",
+     lambda d: d["images"].extend([
+         {"object": "provider_helper", "opened_by": "runner", "in_process_of": "provider"},
+         {"object": "gate", "opened_by": "runner", "in_process_of": "provider_helper"}])
+     or _rule(d, "gate", "runner").update(required=["execute", "read"]),
+     "'provider_helper' is not an image 'runner' opens as its own process's executable"),
+    ("elevated sandbox with no image a sandbox account opens",
+     lambda d: d.update(images=d["images"][:1]),
+     "a sandbox account must open at least one image"),
     ("unknown backend", lambda d: d.update(backend="codex_mxc"), "backend: 'codex_mxc'"),
     ("unknown desktop policy", lambda d: d.update(desktop_policy="default"),
      "desktop_policy: 'default'"),

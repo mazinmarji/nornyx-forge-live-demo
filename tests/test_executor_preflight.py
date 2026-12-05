@@ -22,14 +22,19 @@ from executor_fixtures import (
     ADMINISTRATORS,
     ANCESTORS,
     CONTROL_ONLY,
+    FILES,
+    OPENERS,
     READ_EXECUTE,
     RUNNER,
     SANDBOX_GROUP,
     SANDBOX_OFFLINE,
     SANDBOX_ONLINE,
     SERVICE,
+    SYSTEM,
     contract,
     contract_document,
+    module_facts,
+    observe_modules,
     passing_observation,
 )
 
@@ -37,6 +42,7 @@ from nornyx_forge.executor_contract import load_contract
 from nornyx_forge.executor_preflight import (
     REPORT_SCHEMA,
     Code,
+    ModuleFacts,
     Observation,
     ReportRefused,
     evaluate,
@@ -44,6 +50,7 @@ from nornyx_forge.executor_preflight import (
     report_sha256,
     verify_report,
 )
+from nornyx_forge.pe_imports import AMD64, ARM64, I386
 
 
 def test_a_matching_host_passes_with_a_bound_report() -> None:
@@ -362,3 +369,231 @@ def test_bytes_that_are_not_a_report_are_refused(data: bytes, reason: str) -> No
     with pytest.raises(ReportRefused, match=reason):
         verify_report(data, expected_sha256=hashlib.sha256(data).hexdigest(),
                       contract_sha256="0" * 64)
+
+
+# --- the loading closure -------------------------------------------------------
+
+CODEX, HELPER, PROBE = "C:\\zf\\codex\\codex.exe", "C:\\zf\\codex\\helper.dll", \
+    "C:\\zf\\tools\\probe.exe"
+
+
+def _host(files: dict | None = None, **facts: ModuleFacts) -> Callable[[str], ModuleFacts]:
+    """The passing host's files, with `files` added or replaced and the facts
+    of single paths, named by lower-cased path, set outright."""
+    tables = dict(FILES)
+    tables.update({k.lower(): v for k, v in (files or {}).items()})
+    overrides = {k.lower(): v for k, v in facts.items()}
+
+    def look(path: str) -> ModuleFacts:
+        return overrides.get(path.lower()) or module_facts(path, tables)
+
+    return look
+
+
+def _loading(look: Callable[[str], ModuleFacts], document: dict | None = None
+             ) -> list[tuple[str, str, str]]:
+    c = load_contract(document) if document else contract()
+    o = dataclasses.replace(passing_observation(), files=observe_modules(c, look))
+    return [(f["code"], f["subject"], f["detail"]) for f in evaluate(c, o)["findings"]
+            if f["subject"].startswith(("image ", "loading "))]
+
+
+def _set(path: str, **changes) -> ModuleFacts:
+    return dataclasses.replace(module_facts(path), **changes)
+
+
+def test_the_closure_follows_payload_modules_and_stops_at_the_system_directory() -> None:
+    modules = passing_observation().files
+    assert {CODEX.lower(), HELPER.lower(), PROBE.lower()} <= set(modules)
+    # kernel32 and ole32 were found and checked, and their own imports were
+    # not followed: they are the system's.
+    assert modules[f"{SYSTEM}\\kernel32.dll".lower()].exists is True
+    assert modules[f"{SYSTEM}\\ole32.dll".lower()].exists is True
+    assert f"{SYSTEM}\\ntdll.dll".lower() not in modules
+    assert f"{SYSTEM}\\user32.dll".lower() not in modules
+
+
+def test_every_directory_the_loader_searches_is_looked_in() -> None:
+    modules = passing_observation().files
+    for name in ("kernel32.dll", "ole32.dll", "helper.dll"):
+        assert f"C:\\zf\\codex\\{name}".lower() in modules, name
+        assert f"{SYSTEM}\\{name}".lower() in modules, name
+    assert "C:\\zf\\tools\\kernel32.dll".lower() in modules
+
+
+def test_a_module_beside_the_image_that_the_contract_does_not_name_refuses() -> None:
+    planted = "C:\\zf\\codex\\kernel32.dll"
+    # Each finding names the file as its importer spells the import.
+    assert sorted(_loading(_host({planted: ((), ())}))) == sorted([
+        ("MODULE_UNDECLARED", "image provider as runner",
+         f"C:\\zf\\codex\\KERNEL32.dll, which {CODEX} imports, is not one of the "
+         "contract's files"),
+        ("MODULE_UNDECLARED", "image provider as runner",
+         f"{planted}, which {HELPER} imports, is not one of the contract's files"),
+    ])
+
+
+def test_an_api_set_need_not_exist_as_a_file_but_a_file_of_its_name_must_be_named() -> None:
+    assert _loading(_host()) == []
+    planted = "C:\\zf\\codex\\api-ms-win-core-synch-l1-2-0.dll"
+    assert _loading(_host({planted: ((), ())})) == [
+        ("MODULE_UNDECLARED", "image provider as runner",
+         f"{planted}, which {CODEX} imports, is not one of the contract's files")]
+
+
+def test_a_name_found_in_no_directory_refuses() -> None:
+    files = {HELPER: (("kernel32.dll", "missing.dll"), ())}
+    assert _loading(_host(files)) == [
+        ("MODULE_UNRESOLVED", "image provider as runner",
+         f"missing.dll, which {HELPER} imports, is in none of C:\\zf\\codex, {SYSTEM}")]
+
+
+def test_a_delayed_import_is_followed_like_a_static_one() -> None:
+    files = {CODEX: (("helper.dll",), ("ole32.dll", "later.dll"))}
+    assert _loading(_host(files)) == [
+        ("MODULE_UNRESOLVED", "image provider as runner",
+         f"later.dll, which {CODEX} imports, is in none of C:\\zf\\codex, {SYSTEM}")]
+
+
+def test_an_import_is_matched_without_letter_case() -> None:
+    files = {CODEX: (("HELPER.DLL", "Kernel32.DLL"), ())}
+    assert _loading(_host(files)) == []
+
+
+def test_a_module_whose_bytes_are_not_the_contracts_refuses() -> None:
+    look = _host(**{HELPER: _set(HELPER, sha256="9" * 64)})
+    assert _loading(look) == [
+        ("MODULE_DIGEST", "image provider as runner",
+         f"the tables of {HELPER} were read from bytes the contract does not name")]
+
+
+@pytest.mark.parametrize("path", [HELPER, f"{SYSTEM}\\ole32.dll"])
+def test_an_opener_that_cannot_read_and_execute_a_module_refuses(path: str) -> None:
+    for mask in (READ_EXECUTE & ~0x0020, READ_EXECUTE & ~0x0001, CONTROL_ONLY):
+        look = _host(**{path: _set(path, access={RUNNER: mask})})
+        assert _loading(look) == [("MODULE_ACCESS", "image provider as runner",
+                                   f"runner cannot read and execute {path}")], hex(mask)
+
+
+def test_each_opener_is_judged_by_its_own_access() -> None:
+    probe = _set(PROBE, access={SANDBOX_OFFLINE: READ_EXECUTE, SANDBOX_ONLINE: CONTROL_ONLY})
+    assert _loading(_host(**{PROBE: probe})) == [
+        ("MODULE_ACCESS", "image probe as sandbox_online",
+         f"sandbox_online cannot read and execute {PROBE}")]
+
+
+@pytest.mark.parametrize("facts, detail", [
+    (dict(image=False, static=None, delayed=None),
+     f"the import tables of {HELPER} cannot be read"),
+    (dict(kind="directory"), f"{HELPER} is a directory, not a file"),
+    (dict(kind="reparse_point"), f"{HELPER} is a reparse_point, not a file"),
+])
+def test_a_module_that_is_not_a_readable_image_refuses(facts: dict, detail: str) -> None:
+    assert _loading(_host(**{HELPER: _set(HELPER, **facts)})) == [
+        ("MODULE_NOT_IMAGE", "image provider as runner", detail)]
+
+
+def test_a_32_bit_module_is_refused_and_not_followed() -> None:
+    helper = _set(HELPER, machine=I386, static=("missing.dll",))
+    assert _loading(_host(**{HELPER: helper})) == [
+        ("MODULE_MACHINE", "image provider as runner", f"{HELPER} is not a 64-bit image")]
+
+
+def test_a_module_for_another_machine_than_its_process_refuses() -> None:
+    assert _loading(_host(**{HELPER: _set(HELPER, machine=ARM64)})) == [
+        ("MODULE_MACHINE", "image provider as runner",
+         f"{HELPER} is built for another machine than {CODEX}")]
+    assert module_facts(CODEX).machine == AMD64
+
+
+def test_an_absent_image_refuses() -> None:
+    assert _loading(_host(**{PROBE: ModuleFacts(exists=False)})) == [
+        ("MODULE_ABSENT", "image probe as sandbox_offline", f"{PROBE} does not exist"),
+        ("MODULE_ABSENT", "image probe as sandbox_online", f"{PROBE} does not exist")]
+
+
+@pytest.mark.parametrize("field", ["exists", "kind", "sha256", "image"])
+def test_a_module_fact_not_read_refuses_as_not_observed(field: str) -> None:
+    findings = _loading(_host(**{HELPER: _set(HELPER, **{field: None})}))
+    assert findings and {code for code, _, _ in findings} == {"FACT_NOT_OBSERVED"}, findings
+
+
+def test_an_access_not_read_refuses_as_not_observed() -> None:
+    assert _loading(_host(**{HELPER: _set(HELPER, access={})})) == [
+        ("FACT_NOT_OBSERVED", "image provider as runner",
+         f"the effective access of runner to {HELPER} was not observed")]
+
+
+def test_a_directory_not_looked_in_is_not_observed_and_not_unresolved() -> None:
+    candidate = "C:\\zf\\codex\\ole32.dll"
+    assert _loading(_host(**{candidate: ModuleFacts()})) == [
+        ("FACT_NOT_OBSERVED", "image provider as runner",
+         f"whether {candidate} exists was not observed")]
+
+
+def test_paths_the_observer_did_not_record_are_not_observed() -> None:
+    o = dataclasses.replace(passing_observation(), files={})
+    findings = [(f["code"], f["subject"]) for f in evaluate(contract(), o)["findings"]]
+    assert set(findings) == {("FACT_NOT_OBSERVED", "image provider as runner"),
+                             ("FACT_NOT_OBSERVED", "image probe as sandbox_offline"),
+                             ("FACT_NOT_OBSERVED", "image probe as sandbox_online")}
+
+
+def test_an_unobserved_system_directory_refuses_the_whole_closure() -> None:
+    o = dataclasses.replace(passing_observation(), system_directory=None)
+    assert [(f["code"], f["subject"]) for f in evaluate(contract(), o)["findings"]] == [
+        ("FACT_NOT_OBSERVED", "loading closure")]
+
+
+def test_a_module_loaded_by_name_is_searched_from_its_process_directory() -> None:
+    """An extension module loaded into the provider's process finds a module
+    beside the provider; the same image as its own process does not."""
+    doc = contract_document()
+    rule = next(r for o in doc["objects"] if o["id"] == "probe" for r in o["access"]
+                if r["principal"] == "runner")
+    rule["required"] = ["execute", "read"]
+    doc["images"].append({"object": "probe", "opened_by": "runner", "in_process_of": "provider"})
+    files = {PROBE: (("KERNEL32.dll", "helper.dll"), ())}
+    unresolved = f"helper.dll, which {PROBE} imports, is in none of C:\\zf\\tools, {SYSTEM}"
+    assert _loading(_host(files), doc) == [
+        ("MODULE_UNRESOLVED", "image probe as sandbox_offline", unresolved),
+        ("MODULE_UNRESOLVED", "image probe as sandbox_online", unresolved)]
+
+
+def test_an_image_in_the_system_directory_is_itself_followed() -> None:
+    doc = contract_document()
+    shell = f"{SYSTEM}\\probe.exe"
+    next(o for o in doc["objects"] if o["id"] == "probe")["path"] = shell
+    files = {shell: (("missing.dll",), ())}
+    c = load_contract(doc)
+    look = _host(files, **{shell: ModuleFacts(
+        exists=True, kind="file", sha256=c.object("probe").sha256, image=True, machine=AMD64,
+        static=("missing.dll",), delayed=(), access={sid: READ_EXECUTE for sid in OPENERS})})
+    unresolved = f"missing.dll, which {shell} imports, is in none of {SYSTEM}"
+    assert _loading(look, doc) == [
+        ("MODULE_UNRESOLVED", "image probe as sandbox_offline", unresolved),
+        ("MODULE_UNRESOLVED", "image probe as sandbox_online", unresolved)]
+
+
+def test_a_module_that_imports_itself_or_its_importer_is_read_once() -> None:
+    seen: list[str] = []
+    base = _host({HELPER: (("helper.dll", "codex.exe"), ())})
+
+    def counting(path: str) -> ModuleFacts:
+        seen.append(path.lower())
+        return base(path)
+
+    observe_modules(contract(), counting)
+    assert _loading(base) == []
+    assert seen.count(HELPER.lower()) <= 3  # once followed, then found as a candidate
+
+
+def test_the_closure_is_in_the_report() -> None:
+    document = evaluate(contract(), passing_observation())["observation"]
+    assert document["system_directory"] == SYSTEM
+    codex = document["files"][CODEX.lower()]
+    assert codex["image"] is True and codex["machine"] == AMD64
+    assert codex["static"] == list(FILES[CODEX.lower()][0])
+    assert codex["delayed"] == ["ole32.dll"]
+    assert document["files"]["C:\\zf\\codex\\kernel32.dll".lower()]["exists"] is False
+
