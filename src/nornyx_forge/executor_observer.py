@@ -25,9 +25,18 @@ HOW EACH FACT IS READ:
               computes for the SID, with the logon SIDs below added. Logon
               rights are the ones LSA holds for the SID and for each of those
               groups. Processes come from the terminal-services list of every
-              session, and only with an elevated token, because without one
-              that list holds only the caller's own processes. The profile
-              is the ProfileList registry key, its `.bak` spelling included;
+              session, read only with an elevated token, because without one
+              that list leaves every other account's processes unattributed.
+              Even elevated, Windows attributes no owner to a few of its own
+              processes (the secure kernel's, and those isolated from
+              administrators). So a principal's count is exact only when
+              every process has an owner. Otherwise a principal with an
+              attributed process has at least that many, and one with none
+              counts zero only if no logon session belongs to it: every
+              process runs on a token, and every token on a logon session. A
+              logon session that cannot be read, or that names no account,
+              leaves the count unobserved. The profile is the ProfileList
+              registry key, its `.bak` spelling included;
   objects     each path is opened once, without following a reparse point.
               Its kind comes from that handle (a reparse point is a kind of
               its own); a file's SHA-256 is read through that handle, which is
@@ -53,8 +62,9 @@ that group.
 
 WHAT IT DOES NOT READ. Privileges (backup, restore, take ownership, debug):
 the contract does not name them, and a principal that holds one can bypass
-the access read here. The per-session logon SID, which a logon adds and no
-file ACL is expected to name. Mandatory integrity labels. And nothing read
+the access read here; one that can create tokens can also run a process
+under an account on another account's logon session. The per-session logon
+SID, which a logon adds and no file ACL is expected to name. Mandatory integrity labels. And nothing read
 here is still known to hold once the call returns.
 """
 
@@ -118,6 +128,14 @@ def subject_of(principal: Principal) -> Subject:
 
 
 @dataclass(frozen=True)
+class Processes:
+    #: The owner SID of every process the host attributed one to.
+    owners: tuple[str, ...]
+    #: Every process it could not, as "pid name".
+    unattributed: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Examined:
     exists: bool
     kind: str | None = None
@@ -136,7 +154,8 @@ class Host(Protocol):
     def user_disabled(self, sid: str) -> bool: ...
     def groups(self, subject: Subject) -> frozenset[str]: ...
     def account_rights(self, sid: str) -> frozenset[str]: ...
-    def process_owners(self) -> Sequence[str]: ...
+    def processes(self) -> Processes: ...
+    def logon_session_users(self) -> frozenset[str]: ...
     def profile_present(self, sid: str) -> bool: ...
     def examine(self, path: str, *, digest: bool, subjects: Sequence[Subject]) -> Examined: ...
     def service_present(self, name: str) -> bool: ...
@@ -156,8 +175,11 @@ def observe(contract: ExecutorContract, host: Host) -> Observation:
     """Every fact `contract` names, as `host` reads it."""
     launch = LaunchFacts(user_sid=_read(host.token_user), session=_read(host.session_kind),
                          elevated=_read(host.token_elevated))
-    owners = _read(host.process_owners)
-    principals = {p.sid: _principal(host, p, owners) for p in contract.principals}
+    processes = _read(host.processes)
+    sessions = (_read(host.logon_session_users)
+                if processes is not None and processes.unattributed else None)
+    principals = {p.sid: _principal(host, p, _process_count(processes, sessions, p.sid))
+                  for p in contract.principals}
     subjects = {p.id: subject_of(p) for p in contract.principals}
     objects: dict[str, ObjectFacts] = {}
     for o in contract.objects:
@@ -192,7 +214,22 @@ def _service(host: Host, name: str) -> bool | None:
     return _read(lambda: host.service_present(name))
 
 
-def _principal(host: Host, p: Principal, owners: Sequence[str] | None) -> PrincipalFacts:
+def _process_count(processes: Processes | None, sessions: frozenset[str] | None,
+                   sid: str) -> int | None:
+    """How many processes run under `sid`: exact when every process has an
+    owner; otherwise at least the attributed ones, and zero only for a SID
+    no logon session belongs to."""
+    if processes is None:
+        return None
+    attributed = processes.owners.count(sid)
+    if attributed or not processes.unattributed:
+        return attributed
+    if sessions is not None and sid not in sessions:
+        return 0
+    return None
+
+
+def _principal(host: Host, p: Principal, count: int | None) -> PrincipalFacts:
     kind = _read(lambda: host.account_kind(p.sid))
     if kind is None:
         return PrincipalFacts()
@@ -207,7 +244,7 @@ def _principal(host: Host, p: Principal, owners: Sequence[str] | None) -> Princi
     rights = None if groups is None else _rights(host, (p.sid, *sorted(groups)))
     processes = profile = None
     if p.role in ACCOUNT_ROLES:
-        processes = None if owners is None else sum(1 for sid in owners if sid == p.sid)
+        processes = count
         profile = _read(lambda: host.profile_present(p.sid))
     return PrincipalFacts(exists=True, enabled=enabled, groups=groups, rights=rights,
                           processes=processes, profile_present=profile)
@@ -242,6 +279,7 @@ _ERROR_NONE_MAPPED = 1332
 _ABSENT_PATH = frozenset({2, 3})  # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
 _SERVICE_DOES_NOT_EXIST = 1060
 _STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034
+_STATUS_NO_SUCH_LOGON_SESSION = 0xC000005F
 _PROFILE_LIST = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
 
 
@@ -464,11 +502,11 @@ class WindowsHost:
 
     # -- processes, profiles, services --------------------------------------
 
-    def process_owners(self) -> Sequence[str]:
+    def processes(self) -> Processes:
         w = self._w
         if not self.token_elevated():
-            raise Unobservable("without an elevated token the process list holds only "
-                               "the caller's own processes")
+            raise Unobservable("without an elevated token the process list leaves other "
+                               "accounts' processes unattributed")
         level, info, count = w.DWORD(1), w.c_void_p(), w.DWORD()
         if not w.wts.WTSEnumerateProcessesExW(None, w.ctypes.byref(level), 0xFFFFFFFE,
                                               w.ctypes.byref(info), w.ctypes.byref(count)):
@@ -481,12 +519,42 @@ class WindowsHost:
                 if row.pUserSid:
                     owners.append(self._sid_string(row.pUserSid))
                 elif row.ProcessId != 0:  # the idle process has no owner
-                    unattributed.append(row.ProcessId)
+                    name = w.ctypes.wstring_at(row.pProcessName) if row.pProcessName else ""
+                    unattributed.append(f"{row.ProcessId} {name}")
         finally:
             w.wts.WTSFreeMemoryExW(1, info, count)  # WTSTypeProcessInfoLevel1
-        if unattributed:
-            raise Unobservable(f"{len(unattributed)} process(es) have no readable owner")
-        return owners
+        return Processes(tuple(owners), tuple(unattributed))
+
+    def logon_session_users(self) -> frozenset[str]:
+        w = self._w
+        if not self.token_elevated():
+            raise Unobservable("without an elevated token only the caller's own logon "
+                               "sessions can be read")
+        count, luids = w.ULONG(), w.c_void_p()
+        status = w.secur.LsaEnumerateLogonSessions(w.ctypes.byref(count), w.ctypes.byref(luids))
+        if status:
+            raise w.error(w.advapi.LsaNtStatusToWinError(status))
+        users: set[str] = set()
+        try:
+            listed = w.ctypes.cast(luids, w.ctypes.POINTER(w.LUID))
+            for i in range(count.value):
+                data = w.c_void_p()
+                status = w.secur.LsaGetLogonSessionData(w.ctypes.byref(listed[i]),
+                                                        w.ctypes.byref(data))
+                if status & 0xFFFFFFFF == _STATUS_NO_SUCH_LOGON_SESSION:
+                    continue  # ended since it was listed: no token holds it
+                if status:
+                    raise w.error(w.advapi.LsaNtStatusToWinError(status))
+                try:
+                    sid = w.ctypes.cast(data, w.ctypes.POINTER(w.SECURITY_LOGON_SESSION_DATA))[0].Sid
+                    if not sid:
+                        raise Unobservable("a logon session names no account")
+                    users.add(self._sid_string(sid))
+                finally:
+                    w.secur.LsaFreeReturnBuffer(data)
+        finally:
+            w.secur.LsaFreeReturnBuffer(luids)
+        return frozenset(users)
 
     def profile_present(self, sid: str) -> bool:
         import winreg  # noqa: PLC0415 - Windows only
@@ -616,6 +684,13 @@ def _windows_api() -> Any:
                     ("priv", DWORD), ("home_dir", c_void_p), ("comment", c_void_p),
                     ("flags", DWORD), ("script_path", c_void_p)]
 
+    class SECURITY_LOGON_SESSION_DATA(ctypes.Structure):  # noqa: N801
+        # The leading fields only, up to the account's SID.
+        _fields_ = [("Size", ULONG), ("LogonId", LUID), ("UserName", LSA_UNICODE_STRING),
+                    ("LogonDomain", LSA_UNICODE_STRING),
+                    ("AuthenticationPackage", LSA_UNICODE_STRING), ("LogonType", ULONG),
+                    ("Session", ULONG), ("Sid", c_void_p)]
+
     class WTS_PROCESS_INFO_EXW(ctypes.Structure):  # noqa: N801
         _fields_ = [("SessionId", DWORD), ("ProcessId", DWORD), ("pProcessName", c_void_p),
                     ("pUserSid", c_void_p), ("NumberOfThreads", DWORD), ("HandleCount", DWORD),
@@ -638,6 +713,7 @@ def _windows_api() -> Any:
     authz = ctypes.WinDLL("authz", use_last_error=True)
     wts = ctypes.WinDLL("wtsapi32", use_last_error=True)
     net = ctypes.WinDLL("netapi32", use_last_error=True)
+    secur = ctypes.WinDLL("secur32", use_last_error=True)
 
     def declare(function: Any, restype: Any, *argtypes: Any) -> None:
         function.restype, function.argtypes = restype, argtypes
@@ -685,6 +761,9 @@ def _windows_api() -> Any:
     declare(wts.WTSFreeMemoryExW, BOOL, ctypes.c_int, c_void_p, ULONG)
     declare(net.NetUserGetInfo, DWORD, LPCWSTR, LPCWSTR, DWORD, P(c_void_p))
     declare(net.NetApiBufferFree, DWORD, c_void_p)
+    declare(secur.LsaEnumerateLogonSessions, LONG, P(ULONG), P(c_void_p))
+    declare(secur.LsaGetLogonSessionData, LONG, P(LUID), P(c_void_p))
+    declare(secur.LsaFreeReturnBuffer, LONG, c_void_p)
 
     def error(code: int | None = None) -> OSError:
         return ctypes.WinError(ctypes.get_last_error() if code is None else code)
@@ -695,7 +774,8 @@ def _windows_api() -> Any:
         AUTHZ_ACCESS_REPLY=AUTHZ_ACCESS_REPLY, LSA_UNICODE_STRING=LSA_UNICODE_STRING,
         LSA_OBJECT_ATTRIBUTES=LSA_OBJECT_ATTRIBUTES, USER_INFO_1=USER_INFO_1,
         WTS_PROCESS_INFO_EXW=WTS_PROCESS_INFO_EXW,
+        SECURITY_LOGON_SESSION_DATA=SECURITY_LOGON_SESSION_DATA,
         BY_HANDLE_FILE_INFORMATION=BY_HANDLE_FILE_INFORMATION,
         INVALID_HANDLE_VALUE=c_void_p(-1).value, kernel=kernel, advapi=advapi, authz=authz,
-        wts=wts, net=net, error=error)
+        wts=wts, net=net, secur=secur, error=error)
     return _API

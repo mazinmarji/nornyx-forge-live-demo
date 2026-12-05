@@ -51,6 +51,7 @@ from nornyx_forge.executor_observer import (
     REPARSE_POINT,
     USER,
     Examined,
+    Processes,
     Subject,
     Unobservable,
     WindowsHost,
@@ -66,12 +67,15 @@ windows_only = pytest.mark.skipif(not WINDOWS, reason="Windows is the subject: t
                                   "service control manager and the registry")
 
 READS = ("token_user", "session_kind", "token_elevated", "account_kind", "user_disabled",
-         "groups", "account_rights", "process_owners", "profile_present", "examine",
-         "service_present")
+         "groups", "account_rights", "processes", "logon_session_users", "profile_present",
+         "examine", "service_present")
 
 
 class ScriptedHost:
-    """A host that answers as `passing_observation()` describes, and records."""
+    """A host that answers as `passing_observation()` describes, and records.
+
+    Like a real Windows host, it attributes no owner to one process of its
+    own, so the logon sessions are read too."""
 
     def __init__(self, document: dict | None = None) -> None:
         self.contract = load_contract(document) if document else contract()
@@ -83,6 +87,8 @@ class ScriptedHost:
         self.disabled: set[str] = set()
         self.rights = {sid: f.rights for sid, f in self.facts.principals.items()}
         self.owners = [ADMIN] * 7
+        self.unattributed: tuple[str, ...] = ("236 Secure System",)
+        self.sessions = {ADMIN, "S-1-5-18"}
         self.examined: dict[str, Examined] = {}
         self.calls: list[tuple[str, object]] = []
         paths = {o.path: o.id for o in self.contract.objects}
@@ -126,9 +132,13 @@ class ScriptedHost:
         self._call("account_rights", sid)
         return frozenset(self.rights.get(sid, ()))
 
-    def process_owners(self) -> Sequence[str]:
-        self._call("process_owners")
-        return list(self.owners)
+    def processes(self) -> Processes:
+        self._call("processes")
+        return Processes(tuple(self.owners), self.unattributed)
+
+    def logon_session_users(self) -> frozenset[str]:
+        self._call("logon_session_users")
+        return frozenset(self.sessions)
 
     def profile_present(self, sid: str) -> bool:
         self._call("profile_present", sid)
@@ -179,7 +189,7 @@ def test_each_read_that_fails_refuses_as_not_observed(read):
 def test_an_incomplete_read_is_unobserved_like_a_failed_one():
     assert issubclass(Unobservable, OSError)
     host = ScriptedHost()
-    host.fail["process_owners"] = Unobservable
+    host.fail["processes"] = Unobservable
     assert sorted(_findings(host)) == sorted(
         ("FACT_NOT_OBSERVED", f"principal {pid}", "the processes running under it was not "
          "observed") for pid in ("runner", "sandbox_offline", "sandbox_online"))
@@ -273,6 +283,26 @@ def test_processes_are_counted_per_account_and_the_administrative_ones_are_not_l
     observation = observe(host.contract, host)
     assert observation.principals[ADMIN].processes is None
     assert observation.principals[SANDBOX_GROUP].processes is None
+
+
+def test_with_an_unattributed_process_an_account_with_a_logon_session_is_unobserved():
+    host = ScriptedHost()
+    host.sessions.add(SANDBOX_ONLINE)
+    assert _findings(host) == [("FACT_NOT_OBSERVED", "principal sandbox_online",
+                                "the processes running under it was not observed")]
+    host.owners.append(SANDBOX_ONLINE)
+    assert _findings(host) == [("LEFTOVER_PROCESS", "principal sandbox_online",
+                                "1 process(es) run under it")]
+
+
+def test_logon_sessions_are_read_only_when_a_process_has_no_owner():
+    host = ScriptedHost()
+    host.unattributed = ()
+    host.fail["logon_session_users"] = OSError
+    assert _findings(host) == []
+    assert ("logon_session_users", None) not in host.calls
+    host.unattributed = ("280 Registry",)
+    assert {code for code, _, _ in _findings(host)} == {"FACT_NOT_OBSERVED"}
 
 
 def test_profiles_are_read_for_runner_and_sandbox_accounts_only():
@@ -449,19 +479,24 @@ def test_windows_an_object_is_opened_as_itself_and_hashed_while_no_one_can_write
 
 
 @windows_only
-def test_windows_rights_processes_profiles_and_services_are_read_or_unobserved():
+def test_windows_rights_processes_sessions_profiles_and_services_are_read_or_unobserved():
     with windows_host() as host:
         me, elevated = host.token_user(), host.token_elevated()
         if elevated:
             assert "SeInteractiveLogonRight" in host.account_rights(ADMINISTRATORS)
             assert host.account_rights("S-1-5-21-1-2-3-4999") == frozenset()
-            owners = host.process_owners()
-            assert owners.count(me) >= 1 and "S-1-5-21-1-2-3-4999" not in owners
+            processes = host.processes()
+            assert processes.owners.count(me) >= 1
+            assert "S-1-5-21-1-2-3-4999" not in processes.owners
+            sessions = host.logon_session_users()
+            assert me in sessions and "S-1-5-21-1-2-3-4999" not in sessions
         else:
             with pytest.raises(OSError):
                 host.account_rights(ADMINISTRATORS)
             with pytest.raises(Unobservable):
-                host.process_owners()
+                host.processes()
+            with pytest.raises(Unobservable):
+                host.logon_session_users()
         assert host.profile_present(me) is True
         assert host.profile_present("S-1-5-21-1-2-3-4999") is False
         assert host.service_present("EventLog") is True

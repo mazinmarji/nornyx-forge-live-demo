@@ -335,7 +335,7 @@ EXPECTED_SKIPS = {
         _OBSERVER_ON_WINDOWS,
     "tests/test_executor_observer.py::test_windows_an_object_is_opened_as_itself_and_hashed_while_no_one_can_write_it":
         _OBSERVER_ON_WINDOWS,
-    "tests/test_executor_observer.py::test_windows_rights_processes_profiles_and_services_are_read_or_unobserved":
+    "tests/test_executor_observer.py::test_windows_rights_processes_sessions_profiles_and_services_are_read_or_unobserved":
         _OBSERVER_ON_WINDOWS,
     "tests/test_executor_observer.py::test_windows_a_contract_is_observed_end_to_end":
         _OBSERVER_ON_WINDOWS,
@@ -1615,9 +1615,9 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     "tests/test_executor_preflight.py": 121,
     # The observer: a scripted host asked for exactly what a contract names,
     # as the token each role logs on with, every failed read unobserved; and
-    # six readings of a real Windows host, declared skips elsewhere. 40
-    # collected, floor at band(40) = 36.
-    "tests/test_executor_observer.py": 36,
+    # six readings of a real Windows host, declared skips elsewhere. 43
+    # collected, floor at band(43) = 39.
+    "tests/test_executor_observer.py": 39,
 }
 
 # Raised again, from 1120, when round-3 remediation took the suite to 1255 and
@@ -2849,12 +2849,20 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # band. SIX DECLARED SKIPS ARE ADDED, each a reading of a real Windows host,
 # and the module joins the windows-runtime job, which refuses a skip.
 #
+# Its first CI round adds the logon-session read for processes Windows
+# attributes no owner to: tests/test_executor_observer.py 40 -> 43 (floor
+# band(43) = 39), re-measured from a fresh collection. 7649 collect across
+# 158 modules; the module-floor sum rises by 3 to 6961 and the aggregate
+# follows to 6969, keeping the same 8 above it; band(n) 6882 -> 6885, the
+# room below what collects stays 680, and the slack the bands grant stays
+# 688, the module still 4 above its band. NO SKIP IS ADDED.
+#
 # (rows below):
 #
-#     collected across tests/     7646   (158 modules)
-#     sum of the module floors    6958
-#     band(7646) = ceil(0.9*n)    6882
-#     MINIMUM_COLLECTED           6966
+#     collected across tests/     7649   (158 modules)
+#     sum of the module floors    6961
+#     band(7649) = ceil(0.9*n)    6885
+#     MINIMUM_COLLECTED           6969
 #     above the module sum          8
 #     below what collects         680
 #
@@ -3347,7 +3355,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 6966
+MINIMUM_COLLECTED = 6969
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
