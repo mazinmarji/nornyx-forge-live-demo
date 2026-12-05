@@ -31,9 +31,12 @@ from executor_fixtures import (
     SANDBOX_ONLINE,
     SERVICE,
     SYSTEM,
+    _rules,
+    api_set_facts,
     contract,
     contract_document,
     module_facts,
+    observe_closure,
     observe_modules,
     passing_observation,
 )
@@ -375,6 +378,8 @@ def test_bytes_that_are_not_a_report_are_refused(data: bytes, reason: str) -> No
 
 CODEX, HELPER, PROBE = "C:\\zf\\codex\\codex.exe", "C:\\zf\\codex\\helper.dll", \
     "C:\\zf\\tools\\probe.exe"
+SURE = ", where its application search is sure to look"
+SYNCH = "api-ms-win-core-synch-l1-2-0.dll"
 
 
 def _host(files: dict | None = None, **facts: ModuleFacts) -> Callable[[str], ModuleFacts]:
@@ -390,10 +395,12 @@ def _host(files: dict | None = None, **facts: ModuleFacts) -> Callable[[str], Mo
     return look
 
 
-def _loading(look: Callable[[str], ModuleFacts], document: dict | None = None
+def _loading(look: Callable[[str], ModuleFacts], document: dict | None = None,
+             api_set: Callable[[str], bool | None] = api_set_facts
              ) -> list[tuple[str, str, str]]:
     c = load_contract(document) if document else contract()
-    o = dataclasses.replace(passing_observation(), files=observe_modules(c, look))
+    files, api_sets = observe_closure(c, look, api_set)
+    o = dataclasses.replace(passing_observation(), files=files, api_sets=api_sets)
     return [(f["code"], f["subject"], f["detail"]) for f in evaluate(c, o)["findings"]
             if f["subject"].startswith(("image ", "loading "))]
 
@@ -441,18 +448,50 @@ def test_an_api_set_need_not_exist_as_a_file_but_a_file_of_its_name_must_be_name
          f"{planted}, which {CODEX} imports, is not one of the contract's files")]
 
 
+@pytest.mark.parametrize("name", [SYNCH, "api-ms-win-nonexistent-l99-99-99.dll",
+                                  "ext-ms-win-nonexistent-l1-1-0.dll"])
+def test_an_api_set_this_host_does_not_implement_refuses(name: str) -> None:
+    """The prefix says only how the loader resolves the name: through its
+    schema. Whether this host's schema holds it is observed."""
+    files = {CODEX: (("helper.dll", name), ())}
+    assert _loading(_host(files), api_set=lambda _: False) == [
+        ("MODULE_UNRESOLVED", "image provider as runner",
+         f"{name}, which {CODEX} imports, is an API set this host does not implement")]
+
+
+def test_an_api_set_whose_answer_was_not_read_refuses_as_not_observed() -> None:
+    assert _loading(_host(), api_set=lambda _: None) == [
+        ("FACT_NOT_OBSERVED", "image provider as runner",
+         f"whether this host implements the API set {SYNCH} was not observed")]
+    o = dataclasses.replace(passing_observation(), api_sets={})
+    assert [(f["code"], f["detail"]) for f in evaluate(contract(), o)["findings"]] == [
+        ("FACT_NOT_OBSERVED",
+         f"whether this host implements the API set {SYNCH} was not observed")]
+
+
+def test_an_api_set_found_as_a_file_still_needs_the_hosts_schema() -> None:
+    """A file of an API set's name does not stand in for the schema."""
+    declared = dict(FILES)
+    planted = f"{SYSTEM}\\{SYNCH}"
+    assert _loading(_host({planted: ((), ())}), api_set=lambda _: False) == [
+        ("MODULE_UNRESOLVED", "image provider as runner",
+         f"{SYNCH}, which {CODEX} imports, is an API set this host does not implement")]
+    assert declared == FILES
+
+
 def test_a_name_found_in_no_directory_refuses() -> None:
     files = {HELPER: (("kernel32.dll", "missing.dll"), ())}
     assert _loading(_host(files)) == [
         ("MODULE_UNRESOLVED", "image provider as runner",
-         f"missing.dll, which {HELPER} imports, is in none of C:\\zf\\codex, {SYSTEM}")]
+         f"missing.dll, which {HELPER} imports, is in none of C:\\zf\\codex, {SYSTEM}"
+         f"{SURE}")]
 
 
 def test_a_delayed_import_is_followed_like_a_static_one() -> None:
     files = {CODEX: (("helper.dll",), ("ole32.dll", "later.dll"))}
     assert _loading(_host(files)) == [
         ("MODULE_UNRESOLVED", "image provider as runner",
-         f"later.dll, which {CODEX} imports, is in none of C:\\zf\\codex, {SYSTEM}")]
+         f"later.dll, which {CODEX} imports, is in none of C:\\zf\\codex, {SYSTEM}{SURE}")]
 
 
 def test_an_import_is_matched_without_letter_case() -> None:
@@ -552,12 +591,71 @@ def test_a_module_loaded_by_name_is_searched_from_its_process_directory() -> Non
     rule = next(r for o in doc["objects"] if o["id"] == "probe" for r in o["access"]
                 if r["principal"] == "runner")
     rule["required"] = ["execute", "read"]
-    doc["images"].append({"object": "probe", "opened_by": "runner", "in_process_of": "provider"})
+    doc["images"].append({"object": "probe", "opened_by": "runner", "in_process_of": "provider",
+                          "search": "application"})
     files = {PROBE: (("KERNEL32.dll", "helper.dll"), ())}
-    unresolved = f"helper.dll, which {PROBE} imports, is in none of C:\\zf\\tools, {SYSTEM}"
+    unresolved = (f"helper.dll, which {PROBE} imports, is in none of C:\\zf\\tools, {SYSTEM}"
+                  f"{SURE}")
     assert _loading(_host(files), doc) == [
         ("MODULE_UNRESOLVED", "image probe as sandbox_offline", unresolved),
         ("MODULE_UNRESOLVED", "image probe as sandbox_online", unresolved)]
+
+
+def _plugin_document(search: str) -> dict:
+    """The probe loaded by name into the provider's process with `search`,
+    importing a declared module that lies only beside the probe."""
+    doc = contract_document()
+    rule = next(r for o in doc["objects"] if o["id"] == "probe" for r in o["access"]
+                if r["principal"] == "runner")
+    rule["required"] = ["execute", "read"]
+    doc["objects"].append({
+        "id": "probe_dep", "class": "provisioned", "kind": "file", "path": DEP,
+        "sha256": module_facts(DEP, {DEP.lower(): (("KERNEL32.dll",), ())}).sha256,
+        "access": _rules({p: ["execute", "read"] for p in ("runner", "sandbox_offline",
+                                                            "sandbox_online")})})
+    doc["images"].append({"object": "probe", "opened_by": "runner", "in_process_of": "provider",
+                          "search": search})
+    return doc
+
+
+DEP = "C:\\zf\\tools\\dep.dll"
+PLUGIN_FILES = {PROBE: (("KERNEL32.dll", "dep.dll"), ()), DEP: (("KERNEL32.dll",), ())}
+
+
+def test_a_dependency_only_beside_a_module_loaded_by_name_does_not_resolve() -> None:
+    """The standard search does not look in a loaded module's own directory
+    for what it imports, so a declared module there resolves nothing."""
+    assert _loading(_host(PLUGIN_FILES), _plugin_document("application")) == [
+        ("MODULE_UNRESOLVED", "image probe as runner",
+         f"dep.dll, which {PROBE} imports, is in none of C:\\zf\\codex, {SYSTEM}{SURE}")]
+
+
+def test_a_search_of_the_images_own_directory_resolves_there_and_follows() -> None:
+    doc = _plugin_document("image_directory")
+    assert _loading(_host(PLUGIN_FILES), doc) == []
+    files, _ = observe_closure(load_contract(doc), _host(PLUGIN_FILES))
+    # Followed: the dependency's own imports were looked for.
+    assert "C:\\zf\\tools\\kernel32.dll".lower() in files
+    unresolved = {PROBE: (("KERNEL32.dll", "dep.dll"), ()), DEP: (("gone.dll",), ())}
+    doc = _plugin_document("image_directory")
+    next(o for o in doc["objects"] if o["id"] == "probe_dep")["sha256"] = module_facts(
+        DEP, {DEP.lower(): (("gone.dll",), ())}).sha256
+    findings = _loading(_host(unresolved), doc)
+    assert ("MODULE_UNRESOLVED", "image probe as runner",
+            f"gone.dll, which {DEP} imports, is in none of C:\\zf\\tools, C:\\zf\\codex, "
+            f"{SYSTEM}, where its image_directory search is sure to look") in findings
+
+
+def test_a_planted_module_beside_a_module_loaded_by_name_refuses_under_either_search() -> None:
+    """The directory a recorded search passes by is still looked in: a module
+    planted there refuses, though it would resolve nothing."""
+    planted = "C:\\zf\\tools\\helper.dll"
+    files = {PROBE: (("KERNEL32.dll", "helper.dll"), ()), planted: ((), ())}
+    for search in ("application", "image_directory"):
+        findings = _loading(_host(files), _plugin_document(search))
+        assert ("MODULE_UNDECLARED", "image probe as runner",
+                f"{planted}, which {PROBE} imports, is not one of the contract's files"
+                ) in findings, search
 
 
 def test_an_image_in_the_system_directory_is_itself_followed() -> None:
@@ -569,7 +667,7 @@ def test_an_image_in_the_system_directory_is_itself_followed() -> None:
     look = _host(files, **{shell: ModuleFacts(
         exists=True, kind="file", sha256=c.object("probe").sha256, image=True, machine=AMD64,
         static=("missing.dll",), delayed=(), access={sid: READ_EXECUTE for sid in OPENERS})})
-    unresolved = f"missing.dll, which {shell} imports, is in none of {SYSTEM}"
+    unresolved = f"missing.dll, which {shell} imports, is in none of {SYSTEM}{SURE}"
     assert _loading(look, doc) == [
         ("MODULE_UNRESOLVED", "image probe as sandbox_offline", unresolved),
         ("MODULE_UNRESOLVED", "image probe as sandbox_online", unresolved)]
@@ -596,4 +694,5 @@ def test_the_closure_is_in_the_report() -> None:
     assert codex["static"] == list(FILES[CODEX.lower()][0])
     assert codex["delayed"] == ["ole32.dll"]
     assert document["files"]["C:\\zf\\codex\\kernel32.dll".lower()]["exists"] is False
+    assert document["api_sets"] == {SYNCH: True}
 

@@ -66,7 +66,10 @@ HOW EACH FACT IS READ:
               and its import tables are taken from those same bytes, so the
               tables judged are those of the digest recorded. The access read
               is that of each account that opens an image. The system
-              directory is the one this process's own system calls report.
+              directory is the one this process's own system calls report;
+  API sets    for each API set a module of the closure imports, whether this
+              host's loader implements it, as IsApiSetImplemented answers.
+              A host without that query leaves every API set unobserved.
 
 THE LOGON SIDS. Authz computes a SID's groups from the account database and
 the always-present well-known SIDs. It does not add the SIDs a logon itself
@@ -197,6 +200,7 @@ class Host(Protocol):
     def service_present(self, name: str) -> bool: ...
     def system_directory(self) -> str: ...
     def module(self, path: str, *, subjects: Sequence[Subject]) -> Examined: ...
+    def api_set_implemented(self, name: str) -> bool: ...
 
 
 T = TypeVar("T")
@@ -241,6 +245,7 @@ def observe(contract: ExecutorContract, host: Host) -> Observation:
     services = {name: _service(host, name) for name in contract.services_absent}
     system = _read(host.system_directory)
     files: dict[str, ModuleFacts] = {}
+    api_sets: dict[str, bool | None] = {}
     if system is not None:
         openers = tuple(subjects[pid] for pid in sorted({i.opened_by for i in contract.images}))
 
@@ -250,10 +255,16 @@ def observe(contract: ExecutorContract, host: Host) -> Observation:
                 files[key] = _module(host, path, openers)
             return files[key]
 
-        loading_closure(contract, system, look)
+        def implemented(name: str) -> bool | None:
+            key = name.lower()
+            if key not in api_sets:
+                api_sets[key] = _read(lambda: host.api_set_implemented(name))
+            return api_sets[key]
+
+        loading_closure(contract, system, look, implemented)
     return Observation(launch=launch, principals=principals, objects=objects,
                        services=services, ancestors=ancestors, system_directory=system,
-                       files=files)
+                       files=files, api_sets=api_sets)
 
 
 def _module(host: Host, path: str, subjects: tuple[Subject, ...]) -> ModuleFacts:
@@ -734,6 +745,16 @@ class WindowsHost:
     def module(self, path: str, *, subjects: Sequence[Subject]) -> Examined:
         return self._open(path, digest=False, content=True, subjects=subjects)
 
+    def api_set_implemented(self, name: str) -> bool:
+        w = self._w
+        if w.apiquery is None:
+            raise OSError("this host's loader does not say which API sets it implements")
+        try:
+            encoded = name.encode("ascii")
+        except UnicodeEncodeError as exc:
+            raise OSError(f"{name!r} is not an API-set name") from exc
+        return bool(w.apiquery.IsApiSetImplemented(encoded))
+
     def examine(self, path: str, *, digest: bool, subjects: Sequence[Subject]) -> Examined:
         return self._open(path, digest=digest, content=False, subjects=subjects)
 
@@ -941,6 +962,11 @@ def _windows_api() -> Any:
     declare(secur.LsaEnumerateLogonSessions, LONG, P(ULONG), P(c_void_p))
     declare(secur.LsaGetLogonSessionData, LONG, P(LUID), P(c_void_p))
     declare(secur.LsaFreeReturnBuffer, LONG, c_void_p)
+    try:
+        apiquery: Any = ctypes.WinDLL("api-ms-win-core-apiquery-l2-1-0", use_last_error=True)
+        declare(apiquery.IsApiSetImplemented, BOOL, ctypes.c_char_p)
+    except (OSError, AttributeError):  # no query on this build: API sets read as unobserved
+        apiquery = None
 
     def error(code: int | None = None) -> OSError:
         return ctypes.WinError(ctypes.get_last_error() if code is None else code)
@@ -955,5 +981,5 @@ def _windows_api() -> Any:
         POLICY_ACCOUNT_DOMAIN_INFO=POLICY_ACCOUNT_DOMAIN_INFO, USER_INFO_23=USER_INFO_23,
         BY_HANDLE_FILE_INFORMATION=BY_HANDLE_FILE_INFORMATION,
         INVALID_HANDLE_VALUE=c_void_p(-1).value, kernel=kernel, advapi=advapi, authz=authz,
-        wts=wts, net=net, secur=secur, error=error)
+        wts=wts, net=net, secur=secur, apiquery=apiquery, error=error)
     return _API

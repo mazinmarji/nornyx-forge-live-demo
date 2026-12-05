@@ -52,6 +52,8 @@ FILES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "c:\\windows\\system32\\kernel32.dll": (("ntdll.dll",), ()),
     "c:\\windows\\system32\\ole32.dll": (("USER32.dll",), ()),
 }
+#: The API sets the passing host implements, by lower-cased name.
+API_SETS = frozenset({"api-ms-win-core-synch-l1-2-0.dll"})
 #: Their bytes: synthetic images whose tables name exactly those modules.
 IMAGES = {path: build_image(static, delayed) for path, (static, delayed) in FILES.items()}
 
@@ -144,9 +146,12 @@ def contract_document() -> dict[str, Any]:
                                   "USERPROFILE"]},
         "services_absent": [SERVICE],
         "images": [
-            {"object": "provider", "opened_by": "runner", "in_process_of": None},
-            {"object": "probe", "opened_by": "sandbox_offline", "in_process_of": None},
-            {"object": "probe", "opened_by": "sandbox_online", "in_process_of": None},
+            {"object": "provider", "opened_by": "runner", "in_process_of": None,
+             "search": "application"},
+            {"object": "probe", "opened_by": "sandbox_offline", "in_process_of": None,
+             "search": "application"},
+            {"object": "probe", "opened_by": "sandbox_online", "in_process_of": None,
+             "search": "application"},
         ],
     })
 
@@ -193,16 +198,33 @@ def module_facts(path: str, files: Mapping[str, Any] = FILES) -> ModuleFacts:
                        access={sid: READ_EXECUTE for sid in OPENERS})
 
 
-def observe_modules(c: ExecutorContract,
-                    look: Callable[[str], ModuleFacts] = module_facts) -> dict[str, ModuleFacts]:
-    """The module facts an observer records: every path the closure looks at."""
+def api_set_facts(name: str) -> bool | None:
+    """Whether the passing host implements the API set `name`."""
+    return name.lower() in API_SETS
+
+
+def observe_closure(c: ExecutorContract, look: Callable[[str], ModuleFacts] = module_facts,
+                    api_set: Callable[[str], bool | None] = api_set_facts
+                    ) -> tuple[dict[str, ModuleFacts], dict[str, bool | None]]:
+    """What an observer records: every path the closure looks at, and every
+    API set it asks about."""
     seen: dict[str, ModuleFacts] = {}
+    sets: dict[str, bool | None] = {}
 
     def recording(path: str) -> ModuleFacts:
         return seen.setdefault(path.lower(), look(path))
 
-    loading_closure(c, SYSTEM, recording)
-    return seen
+    def asking(name: str) -> bool | None:
+        return sets.setdefault(name.lower(), api_set(name))
+
+    loading_closure(c, SYSTEM, recording, asking)
+    return seen, sets
+
+
+def observe_modules(c: ExecutorContract,
+                    look: Callable[[str], ModuleFacts] = module_facts) -> dict[str, ModuleFacts]:
+    """The module facts an observer records: every path the closure looks at."""
+    return observe_closure(c, look)[0]
 
 
 def passing_observation() -> Observation:
@@ -256,4 +278,5 @@ def passing_observation() -> Observation:
                    for path in ANCESTORS},
         system_directory=SYSTEM,
         files=observe_modules(contract()),
+        api_sets=observe_closure(contract())[1],
     )

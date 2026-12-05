@@ -34,26 +34,36 @@ WHAT IS COMPARED:
 
 THE LOADING CLOSURE. For each image the contract names, the modules its
 import and delay-import tables name, and theirs, are found where the loader
-looks: the importing module's own directory, the directory of its process's
-executable, and the system directory. Every one of those directories is
-looked in, not only the first that holds the name, since which one the loader
-takes depends on how the module was loaded; looking in all of them can only
-find more modules, never fewer. Then:
+looks. Two sets of directories are kept apart:
+  - where the image's recorded search is sure to look: the directory of its
+    process's executable and the system directory, and, for a search of the
+    image's own directory, that directory first. Only a module found here
+    resolves a name, and only such a module is followed;
+  - where some load might look: those, and the importing module's own
+    directory. Every module found here outside the system directory must be
+    one of the contract's files, so a planted module refuses even where the
+    recorded search would pass it by.
+Every directory of a set is looked in, not only the first that holds the
+name, so the closure followed can only hold more modules than load, never
+fewer. Then:
   - a module found outside the system directory must be one of the contract's
     persistent files, the payload manifest, and have its digest: the tables
-    read are those of the bytes the contract names. Such a module is followed;
+    read are those of the bytes the contract names;
   - a module found in the system directory is the system's. It is not
     followed: its own tables are the system's build, and some of them name
     modules a given build does not ship;
-  - a name found in no directory refuses, unless it is an API set, which the
-    loader resolves through its schema and not as a file;
+  - a name that no sure directory resolves refuses;
+  - an API set is resolved by the loader through its schema, not as a file:
+    the host must report that it implements the set, and one it does not, or
+    whose answer was not read, refuses;
   - the account that opens the image must be able to read and execute every
     module, system modules included, by effective access;
   - every module followed must be a 64-bit image for the machine its process
     runs, since a 32-bit process loads from another system directory.
-What it does not cover: export forwarders, a module a process loads by name
-that the contract does not name as an image, the restricting SIDs of a
-restricted token, and anything a system module itself loads.
+What it does not cover: export forwarders, the module an API set resolves to,
+a module a process loads by name that the contract does not name as an image,
+the restricting SIDs of a restricted token, and anything a system module
+itself loads.
 
 THE REPORT IS DIGEST-BOUND. It names the contract's SHA-256 and holds the
 observation and its SHA-256, and `report_sha256` is taken over the report's
@@ -83,6 +93,7 @@ from nornyx_forge.executor_contract import (
     ExecutorContract,
     Image,
     Kind,
+    Search,
     StateClass,
     canonical_json,
 )
@@ -184,9 +195,14 @@ class Observation:
     system_directory: str | None = None
     #: Keyed by path, in lower case: every file the loading closure looked at.
     files: Mapping[str, ModuleFacts] = field(default_factory=dict)
+    #: Keyed by API-set name, in lower case: whether this host implements it.
+    api_sets: Mapping[str, bool | None] = field(default_factory=dict)
 
     def module(self, path: str) -> ModuleFacts:
         return self.files.get(path.lower(), ModuleFacts())
+
+    def api_set(self, name: str) -> bool | None:
+        return self.api_sets.get(name.lower())
 
     def as_document(self) -> dict[str, Any]:
         def names(value: frozenset[str] | None) -> list[str] | None:
@@ -220,6 +236,7 @@ class Observation:
                        "access": {sid: mask for sid, mask in sorted(m.access.items())}}
                 for path, m in sorted(self.files.items())
             },
+            "api_sets": dict(sorted(self.api_sets.items())),
         }
 
 
@@ -262,7 +279,7 @@ def evaluate(contract: ExecutorContract, observation: Observation) -> dict[str, 
             f.add(Code.SERVICE_PRESENT, f"service {name}", "is present and must be absent")
     if f.observed(observation.system_directory, "loading closure", "the system directory"):
         f.items.extend(loading_closure(contract, observation.system_directory,
-                                       observation.module))
+                                       observation.module, observation.api_set))
     findings = sorted(f.items, key=lambda x: (x.subject, x.code.value, x.detail))
     document = observation.as_document()
     return {
@@ -383,20 +400,24 @@ def _unique(names: Sequence[str]) -> list[str]:
 
 
 def loading_closure(contract: ExecutorContract, system_directory: str,
-                    look: Callable[[str], ModuleFacts]) -> list[Finding]:
+                    look: Callable[[str], ModuleFacts],
+                    api_set: Callable[[str], bool | None]) -> list[Finding]:
     """Every finding about the contract's images' loading closures.
 
-    `look` answers the facts of one path. The observer passes one that reads
-    the host and the preflight one that reads an observation, so both walk
-    the same paths: the observer reads exactly what the preflight judges."""
+    `look` answers the facts of one path and `api_set` whether this host
+    implements one API set. The observer passes readers of the host and the
+    preflight readers of an observation, so both walk the same paths: the
+    observer reads exactly what the preflight judges."""
     findings: list[Finding] = []
     for image in contract.images:
-        findings.extend(_closure(contract, image, system_directory.rstrip("\\"), look))
+        findings.extend(_closure(contract, image, system_directory.rstrip("\\"), look,
+                                 api_set))
     return findings
 
 
 def _closure(contract: ExecutorContract, image: Image, system: str,
-             look: Callable[[str], ModuleFacts]) -> list[Finding]:
+             look: Callable[[str], ModuleFacts],
+             api_set: Callable[[str], bool | None]) -> list[Finding]:
     f = _Findings()
     subject = f"image {image.object} as {image.opened_by}"
     sid = contract.principal(image.opened_by).sid
@@ -406,6 +427,9 @@ def _closure(contract: ExecutorContract, image: Image, system: str,
     executable = contract.object(image.in_process_of).path if image.in_process_of else root
     process = look(executable)
     machine = process.machine if process.image else None
+    #: Where the recorded search is sure to look, in the loader's order.
+    sure = _unique(([_parent(root)] if image.search is Search.IMAGE_DIRECTORY else [])
+                   + [_parent(executable), system])
     queue, seen = [root], {root.lower()}
     while queue:
         path = queue.pop(0)
@@ -446,29 +470,40 @@ def _closure(contract: ExecutorContract, image: Image, system: str,
             f.add(Code.MODULE_MACHINE, subject,
                   f"{path} is built for another machine than {executable}")
         for name in sorted(_unique((*m.static, *m.delayed)), key=str.lower):
-            directories = _unique((_parent(path), _parent(executable), system))
             found = False
-            for directory in directories:
+            for directory in _unique((*sure, _parent(path))):
                 candidate = f"{directory}\\{name}"
                 c = look(candidate)
+                is_sure = directory.lower() in {d.lower() for d in sure}
                 if not f.observed(c.exists, subject, f"whether {candidate} exists"):
-                    found = True
+                    found = found or is_sure
                     continue
                 if not c.exists:
                     continue
-                found = True
                 if directory.lower() != system.lower() and candidate.lower() not in manifest:
                     f.add(Code.MODULE_UNDECLARED, subject,
                           f"{candidate}, which {path} imports, is not one of the contract's "
                           "files")
+                    found = found or is_sure
                     continue
+                if not is_sure:
+                    continue  # declared, but where this search does not look
+                found = True
                 if candidate.lower() not in seen:
                     seen.add(candidate.lower())
                     queue.append(candidate)
-            if not found and not is_api_set(name):
+            if is_api_set(name):
+                implemented = api_set(name)
+                if f.observed(implemented, subject,
+                              f"whether this host implements the API set {name}"):
+                    if not implemented:
+                        f.add(Code.MODULE_UNRESOLVED, subject,
+                              f"{name}, which {path} imports, is an API set this host "
+                              "does not implement")
+            elif not found:
                 f.add(Code.MODULE_UNRESOLVED, subject,
-                      f"{name}, which {path} imports, is in none of "
-                      f"{', '.join(directories)}")
+                      f"{name}, which {path} imports, is in none of {', '.join(sure)}, "
+                      f"where its {image.search.value} search is sure to look")
     return f.items
 
 

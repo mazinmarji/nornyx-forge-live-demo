@@ -21,6 +21,7 @@ from nornyx_forge.executor_contract import (
     DesktopPolicy,
     Kind,
     Role,
+    Search,
     Session,
     StateClass,
     ancestors,
@@ -43,19 +44,22 @@ def test_an_elevated_sandbox_contract_is_admitted_as_written() -> None:
     assert all("read" in rule.forbidden for rule in seed.access)
     assert c.services_absent == ("CodexSandboxProvisioning",)
     assert "PATH" in c.environment_names
-    assert [(i.object, i.opened_by, i.in_process_of) for i in c.images] == [
-        ("provider", "runner", None), ("probe", "sandbox_offline", None),
-        ("probe", "sandbox_online", None)]
+    assert [(i.object, i.opened_by, i.in_process_of, i.search) for i in c.images] == [
+        ("provider", "runner", None, Search.APPLICATION),
+        ("probe", "sandbox_offline", None, Search.APPLICATION),
+        ("probe", "sandbox_online", None, Search.APPLICATION)]
     assert c.object("probe").path.endswith("probe.exe")
 
 
 def test_a_module_loaded_by_name_names_the_image_whose_process_loads_it() -> None:
     doc = contract_document()
-    doc["images"].append({"object": "provider_helper", "opened_by": "runner",
-                          "in_process_of": "provider"})
-    image = load_contract(doc).images[-1]
-    assert (image.object, image.opened_by, image.in_process_of) == (
-        "provider_helper", "runner", "provider")
+    for search in Search:
+        doc["images"] = doc["images"][:3] + [{
+            "object": "provider_helper", "opened_by": "runner", "in_process_of": "provider",
+            "search": search.value}]
+        image = load_contract(doc).images[-1]
+        assert (image.object, image.opened_by, image.in_process_of, image.search) == (
+            "provider_helper", "runner", "provider", search)
 
 
 def test_a_gate_only_contract_needs_no_sandbox_principal_and_no_service() -> None:
@@ -113,6 +117,14 @@ REFUSALS: list[tuple[str, Edit, str]] = [
      "unknown key 'args'"),
     ("image without its process key", lambda d: d["images"][0].pop("in_process_of"),
      "missing key 'in_process_of'"),
+    ("image without its search", lambda d: d["images"][0].pop("search"),
+     "missing key 'search'"),
+    ("image with an unknown search", lambda d: d["images"][0].update(search="path"),
+     "images[0].search: 'path' is not one of 'application', 'image_directory'"),
+    ("executable that names its own directory",
+     lambda d: d["images"][0].update(search="image_directory"),
+     "images[0].search: an executable's own directory is its process's application "
+     "directory"),
     ("image of an unknown object", lambda d: d["images"][0].update(object="nothing"),
      "'nothing' is not an object of this contract"),
     ("image of a directory", lambda d: d["images"][0].update(object="tools"),
@@ -138,15 +150,17 @@ REFUSALS: list[tuple[str, Edit, str]] = [
      "'provider' opened by 'runner' is listed twice"),
     ("loaded into a process that is no image",
      lambda d: d["images"].append({"object": "provider_helper", "opened_by": "runner",
-                                   "in_process_of": "gate"}),
+                                   "in_process_of": "gate", "search": "application"}),
      "'gate' is not an image 'runner' opens as its own process's executable"),
     ("loaded into another account's process",
      lambda d: d["images"][1].update(in_process_of="provider"),
      "'provider' is not an image 'sandbox_offline' opens"),
     ("loaded into a process that is itself loaded",
      lambda d: d["images"].extend([
-         {"object": "provider_helper", "opened_by": "runner", "in_process_of": "provider"},
-         {"object": "gate", "opened_by": "runner", "in_process_of": "provider_helper"}])
+         {"object": "provider_helper", "opened_by": "runner", "in_process_of": "provider",
+          "search": "application"},
+         {"object": "gate", "opened_by": "runner", "in_process_of": "provider_helper",
+          "search": "application"}])
      or _rule(d, "gate", "runner").update(required=["execute", "read"]),
      "'provider_helper' is not an image 'runner' opens as its own process's executable"),
     ("elevated sandbox with no image a sandbox account opens",

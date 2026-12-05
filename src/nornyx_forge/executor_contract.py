@@ -52,7 +52,9 @@ RULES A CONTRACT MUST MEET, beyond its shape:
   - every image a run starts is a provisioned file, opened by a runner or a
     sandbox account whose access rule on it requires read and execute; and
     with the elevated sandbox, at least one image is opened by a sandbox
-    account, since the confined command is a process of its own.
+    account, since the confined command is a process of its own;
+  - an image that is its own process's executable names the standard search,
+    since its own directory is already its process's application directory.
 
 THE IMAGES ARE THE ROOTS OF THE LOADING CLOSURE. Each names a provisioned
 file, the account that opens it, and, for a module a process loads by name at
@@ -62,6 +64,8 @@ every image's import tables from there (`executor_preflight.loading_closure`):
 every module they reach outside the system directory must be one of the
 contract's persistent files, the payload manifest. A module a process loads
 by name is not in any table, so it is in the closure only if it is named here.
+Each image also names how the loader searches for what it imports (`Search`):
+a dependency resolves only in a directory that search is sure to look in.
 
 A PERSISTENT OBJECT IS ALSO HELD BY THE DIRECTORIES ABOVE IT. Windows deletes
 or renames an object through its own DELETE right or through its parent's
@@ -130,6 +134,21 @@ class DesktopPolicy(str, Enum):
 class Session(str, Enum):
     CONSOLE = "console"
     SERVICE = "service"
+
+
+class Search(str, Enum):
+    """Where the loader looks for the modules an image's tables name.
+
+    APPLICATION is the standard search: the directory of the process's
+    executable, then the system directory. A module loaded by its full path
+    is no exception: its own directory is not searched for what it imports.
+    IMAGE_DIRECTORY is a load that searches the image's own directory first
+    and then those two, for the image and every module it brings in
+    (LoadLibraryEx with LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR and the default
+    directories), as an interpreter loads its extension modules."""
+
+    APPLICATION = "application"
+    IMAGE_DIRECTORY = "image_directory"
 
 
 #: The access vocabulary, as Windows file access masks. A REQUIRED name needs
@@ -249,6 +268,8 @@ class Image:
     #: The image whose process loads this one by name; None for an image that
     #: is its own process's executable.
     in_process_of: str | None
+    #: How the loader searches for what this image's closure imports.
+    search: Search = Search.APPLICATION
 
 
 @dataclass(frozen=True)
@@ -394,7 +415,7 @@ _PRINCIPAL = frozenset({"id", "role", "sid", "enabled", "member_of", "not_member
                         "rights_held", "rights_absent"})
 _OBJECT = frozenset({"id", "class", "kind", "path", "sha256", "access"})
 _RULE = frozenset({"principal", "required", "forbidden"})
-_IMAGE = frozenset({"object", "opened_by", "in_process_of"})
+_IMAGE = frozenset({"object", "opened_by", "in_process_of", "search"})
 
 
 def load_contract(document: Any) -> ExecutorContract:
@@ -623,6 +644,10 @@ def _images(r: _Reader, value: Any, principals: tuple[Principal, ...],
         host = i.get("in_process_of")
         if host is not None:
             host = r.text(host, f"{where}.in_process_of", _ID)
+        search = r.choice(i.get("search"), f"{where}.search", Search)
+        if host is None and search is Search.IMAGE_DIRECTORY:
+            r.fail(f"{where}.search", "an executable's own directory is its process's "
+                                      "application directory: it names 'application'")
         o = by_id.get(oid)
         if oid and o is None:
             r.fail(f"{where}.object", f"{oid!r} is not an object of this contract")
@@ -639,7 +664,8 @@ def _images(r: _Reader, value: Any, principals: tuple[Principal, ...],
         if (oid, opener) in pairs:
             r.fail(where, f"{oid!r} opened by {opener!r} is listed twice")
         pairs.add((oid, opener))
-        out.append(Image(object=oid, opened_by=opener, in_process_of=host))
+        out.append(Image(object=oid, opened_by=opener, in_process_of=host,
+                         search=search or Search.APPLICATION))
     own = {(i.object, i.opened_by) for i in out if i.in_process_of is None}
     for index, image in enumerate(out):
         if image.in_process_of is None:

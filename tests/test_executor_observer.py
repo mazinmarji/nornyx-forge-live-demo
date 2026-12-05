@@ -26,6 +26,7 @@ from executor_fixtures import (
     ADMIN,
     ADMINISTRATORS,
     ANCESTORS,
+    API_SETS,
     FILES,
     IMAGES,
     READ_EXECUTE,
@@ -76,7 +77,7 @@ windows_only = pytest.mark.skipif(not WINDOWS, reason="Windows is the subject: t
 
 READS = ("token_user", "session_kind", "token_elevated", "account_kind", "user_disabled",
          "groups", "account_rights", "processes", "logon_session_users", "profile_present",
-         "examine", "service_present", "system_directory", "module")
+         "examine", "service_present", "system_directory", "module", "api_set_implemented")
 
 
 class ScriptedHost:
@@ -100,6 +101,7 @@ class ScriptedHost:
         self.examined: dict[str, Examined] = {}
         self.images: dict[str, bytes] = dict(IMAGES)
         self.module_access: dict[str, int] = {}
+        self.api_sets: set[str] = set(API_SETS)
         self.calls: list[tuple[str, object]] = []
         paths = {o.path: o.id for o in self.contract.objects}
         for path, oid in paths.items():
@@ -176,6 +178,10 @@ class ScriptedHost:
         return Examined(exists=True, kind=FILE, content=data,
                         access={s.sid: self.module_access.get(path.lower(), READ_EXECUTE)
                                 for s in subjects})
+
+    def api_set_implemented(self, name: str) -> bool:
+        self._call("api_set_implemented", name)
+        return name.lower() in self.api_sets
 
 
 def _codes(report: dict) -> set[str]:
@@ -398,6 +404,7 @@ def test_the_windows_reader_is_this_hosts_only_where_this_host_is_windows():
 # --- the loading closure, on every platform ------------------------------------
 
 CODEX, HELPER = "C:\\zf\\codex\\codex.exe", "C:\\zf\\codex\\helper.dll"
+SYNCH = "api-ms-win-core-synch-l1-2-0.dll"
 
 
 def _loading(host: ScriptedHost) -> list[tuple[str, str, str]]:
@@ -434,7 +441,8 @@ def test_the_digest_and_the_tables_are_taken_from_the_same_bytes():
         ("MODULE_DIGEST", "image provider as runner",
          f"the tables of {CODEX} were read from bytes the contract does not name"),
         ("MODULE_UNRESOLVED", "image provider as runner",
-         f"gone.dll, which {CODEX} imports, is in none of C:\\zf\\codex, {SYSTEM}")])
+         f"gone.dll, which {CODEX} imports, is in none of C:\\zf\\codex, {SYSTEM}, where its "
+         "application search is sure to look")])
 
 
 def test_bytes_that_are_not_an_image_are_read_as_no_image():
@@ -474,6 +482,23 @@ def test_without_a_system_directory_no_module_is_read():
     assert observation.files == {} and not [c for c in host.calls if c[0] == "module"]
     assert _loading(host) == [("FACT_NOT_OBSERVED", "loading closure",
                                "the system directory was not observed")]
+
+
+def test_each_api_set_the_closure_imports_is_asked_once_and_recorded():
+    host = ScriptedHost()
+    observation = observe(host.contract, host)
+    asked = [argument for name, argument in host.calls if name == "api_set_implemented"]
+    assert asked == [SYNCH]
+    assert observation.api_sets == passing_observation().api_sets == {SYNCH: True}
+
+
+def test_an_api_set_this_host_lacks_is_read_as_such():
+    host = ScriptedHost()
+    host.api_sets.clear()
+    assert observe(host.contract, host).api_set(SYNCH) is False
+    assert _loading(host) == [("MODULE_UNRESOLVED", "image provider as runner",
+                               f"{SYNCH}, which {CODEX} imports, is an API set this host "
+                               "does not implement")]
 
 
 def test_a_module_an_opener_cannot_read_is_read_as_such():
@@ -679,6 +704,11 @@ def test_windows_a_contract_is_observed_end_to_end(tmp_path):
     c = load_contract(document)
     with windows_host() as host:
         observation = observe(c, host)
+        # This host's loader answers for an API set it does not implement too.
+        assert host.api_set_implemented("api-ms-win-nonexistent-l99-99-99.dll") is False
+        assert host.api_set_implemented("ext-ms-win-nonexistent-l1-1-0") is False
+    # The provider's API set is one this host's loader implements.
+    assert observation.api_sets == {SYNCH: True}
     for oid in ("forge_zone", "gate", "tools", "provider", "seed_config"):
         facts = observation.objects[oid]
         assert facts.exists is True and facts.kind is not None, oid

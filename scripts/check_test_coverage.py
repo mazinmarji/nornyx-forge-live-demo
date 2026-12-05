@@ -1623,19 +1623,19 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # ancestors of its persistent objects, the logon right each account
     # role runs with, and the images a run starts and who opens each, 86
     # collected, floor at band(86) = 78.
-    "tests/test_executor_contract.py": 78,
+    "tests/test_executor_contract.py": 81,
     # The preflight's comparison: a matching host passes, each pinned input
     # changed in turn refuses with its own code, every fact unobserved in
     # turn refuses, effective access read by mask on each object and on each
     # directory above it, a report read back only with its bound digest, and
     # each image's loading closure, 183 collected, floor at band(183) = 165.
-    "tests/test_executor_preflight.py": 165,
+    "tests/test_executor_preflight.py": 172,
     # The observer: a scripted host asked for exactly what a contract names,
     # as the token each role logs on with, every failed read unobserved, and
     # exactly the paths the loading closure looks at; and six readings of a
     # real Windows host, declared skips elsewhere. 54 collected, floor at
     # band(54) = 49.
-    "tests/test_executor_observer.py": 49,
+    "tests/test_executor_observer.py": 52,
     # The import-table reader: both tables of synthetic images read in order,
     # every damaged or unusable byte refused rather than guessed; and three
     # readings of this host's own images, declared skips elsewhere. 46
@@ -2901,14 +2901,24 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # host's own images, and the module joins the windows-runtime job, which
 # refuses a skip.
 #
+# ITS REVIEW BINDS THE CLOSURE TO THE LOADER'S SEARCH AND THE HOST'S API SETS,
+# measured from a fresh collection of this tree:
+# tests/test_executor_contract.py 86 -> 89 (floor band(89) = 81),
+# tests/test_executor_preflight.py 183 -> 191 (floor band(191) = 172) and
+# tests/test_executor_observer.py 54 -> 57 (floor band(57) = 52). 7788
+# collect across 159 modules; the module-floor sum rises by 13 to 7087 and
+# the aggregate follows to 7095, keeping the same 8 above it; band(n) 6997 ->
+# 7010, the room below what collects 692 -> 693, and the slack the bands
+# grant 700 -> 701. NO SKIP IS ADDED.
+#
 # (rows below):
 #
-#     collected across tests/     7774   (159 modules)
-#     sum of the module floors    7074
-#     band(7774) = ceil(0.9*n)    6997
-#     MINIMUM_COLLECTED           7082
+#     collected across tests/     7788   (159 modules)
+#     sum of the module floors    7087
+#     band(7788) = ceil(0.9*n)    7010
+#     MINIMUM_COLLECTED           7095
 #     above the module sum          8
-#     below what collects         692
+#     below what collects         693
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3130,7 +3140,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 700 in total, and the aggregate refuses
+# per-module bands already grant 701 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3399,7 +3409,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7082
+MINIMUM_COLLECTED = 7095
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
