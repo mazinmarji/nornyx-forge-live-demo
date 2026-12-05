@@ -388,6 +388,11 @@ def _local_users() -> dict[str, bool]:
             (line.split() for line in out.splitlines() if line.strip())}
 
 
+def _local_groups() -> list[str]:
+    out = _powershell("Get-LocalGroup | ForEach-Object { $_.SID.Value }")
+    return [sid for sid in out.split() if sid.startswith("S-1-5-21-")]
+
+
 def _guest() -> str:
     return next(sid for sid in _local_users() if sid.endswith("-501"))
 
@@ -420,12 +425,22 @@ def test_windows_accounts_are_read_by_kind_state_and_group():
     users = _local_users()
     with windows_host() as host:
         me = host.token_user()
+        domain = host.account_domain()
+        assert me.rpartition("-")[0] == domain, "this job runs as a local account"
         for sid, enabled in users.items():
             assert host.account_kind(sid) == USER, sid
             assert host.user_disabled(sid) is (not enabled), sid
-        assert host.account_kind(ADMINISTRATORS) == GROUP
-        assert host.account_kind("S-1-1-0") == GROUP
-        assert host.account_kind("S-1-5-21-1-2-3-4999") == NONE
+        for sid in _local_groups():
+            assert host.account_kind(sid) == GROUP, sid
+        assert host.account_kind(f"{domain}-{secrets.randbelow(10**6) + 10**8}") == NONE
+        # Outside this machine's account domain nothing is a local principal:
+        # a built-in or well-known group, or another domain's account with
+        # this account's own RID, whose namesake here must not be read.
+        foreign = "S-1-5-21-1-2-3-" + me.rpartition("-")[2]
+        for sid in (ADMINISTRATORS, "S-1-1-0", foreign):
+            assert host.account_kind(sid) == OTHER, sid
+        with pytest.raises(Unobservable):
+            host.user_disabled(foreign)
         groups = host.groups(Subject(me, (LOCAL, LOCAL_ACCOUNT, BATCH)))
         assert {USERS, "S-1-1-0", "S-1-5-11", LOCAL, LOCAL_ACCOUNT, BATCH} <= groups
         guest = _guest()
@@ -507,6 +522,9 @@ def test_windows_rights_processes_sessions_profiles_and_services_are_read_or_uno
                 host.processes()
             with pytest.raises(Unobservable):
                 host.logon_session_users()
+        # A logon session that records no SID is attributed by its name.
+        assert host._sid_of_name("NT AUTHORITY\\SYSTEM") == "S-1-5-18"
+        assert host._sid_of_name(f"NoSuchAccount{secrets.token_hex(6)}") is None
         assert host.profile_present(me) is True
         assert host.profile_present("S-1-5-21-1-2-3-4999") is False
         assert host.service_present("EventLog") is True

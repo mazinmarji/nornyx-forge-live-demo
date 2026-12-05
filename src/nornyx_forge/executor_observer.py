@@ -17,11 +17,17 @@ HOW EACH FACT IS READ:
   launch      this process's token: its user SID and its elevation, and its
               session: 0 is "service", the active console session is
               "console", and any other is "remote";
-  principals  existence and account kind by LookupAccountSid. A SID that
-              names a group where the role names an account, or the
-              reverse, does not exist as that principal. A user account is
-              enabled unless its account flags disable it; a group has no
-              disabled state and reads as enabled. Groups are the ones Authz
+  principals  existence and account kind by LookupAccountSid, for a SID in
+              this machine's own account domain only: an executor contract
+              names local accounts, and every read below assumes one, so a
+              SID outside that domain (a domain account, a built-in or
+              well-known group) does not exist as any principal. A SID that
+              names a group where the role names an account, or the reverse,
+              does not exist as that principal either. A user account is
+              enabled unless its account flags disable it, read from the
+              local account database and taken only if the account read
+              there has the SID asked for; a group has no disabled state and
+              reads as enabled. Groups are the ones Authz
               computes for the SID, with the logon SIDs below added. Logon
               rights are the ones LSA holds for the SID and for each of those
               groups. Processes come from the terminal-services list of every
@@ -34,7 +40,10 @@ HOW EACH FACT IS READ:
               attributed process has at least that many, and one with none
               counts zero only if no logon session belongs to it: every
               process runs on a token, and every token on a logon session. A
-              logon session that cannot be read, or that names no account,
+              logon session that records no SID is attributed by the account
+              name it records; one that records neither belongs to no
+              account, and no logon for an account creates one. A logon
+              session that cannot be read, or whose name names no account,
               leaves the count unobserved. The profile is the ProfileList
               registry key, its `.bak` spelling included;
   objects     each path is opened once, without following a reparse point.
@@ -298,6 +307,7 @@ class WindowsHost:
         self._w = _windows_api()
         self._rm: Any = None
         self._policy: Any = None
+        self._domain: str | None = None
         self._contexts: dict[Subject, Any] = {}
 
     def __enter__(self) -> WindowsHost:
@@ -405,23 +415,76 @@ class WindowsHost:
             raise w.error(code)
         return name.value, use.value
 
+    def account_domain(self) -> str:
+        """This machine's own account domain, as a SID string."""
+        if self._domain is None:
+            w = self._w
+            attributes = w.LSA_OBJECT_ATTRIBUTES()
+            attributes.Length = w.ctypes.sizeof(attributes)
+            policy = w.c_void_p()
+            status = w.advapi.LsaOpenPolicy(None, w.ctypes.byref(attributes), 0x0001,
+                                            w.ctypes.byref(policy))  # VIEW_LOCAL_INFORMATION
+            if status:
+                raise w.error(w.advapi.LsaNtStatusToWinError(status))
+            try:
+                info = w.c_void_p()
+                status = w.advapi.LsaQueryInformationPolicy(policy, 5, w.ctypes.byref(info))
+                if status:  # 5 is PolicyAccountDomainInformation
+                    raise w.error(w.advapi.LsaNtStatusToWinError(status))
+                try:
+                    domain = w.ctypes.cast(info, w.ctypes.POINTER(w.POLICY_ACCOUNT_DOMAIN_INFO))[0]
+                    self._domain = self._sid_string(domain.DomainSid)
+                finally:
+                    w.advapi.LsaFreeMemory(info)
+            finally:
+                w.advapi.LsaClose(policy)
+        return self._domain
+
+    def _local(self, sid: str) -> bool:
+        domain, _, rid = sid.rpartition("-")
+        return rid.isdigit() and domain == self.account_domain()
+
     def account_kind(self, sid: str) -> str:
+        if not self._local(sid):
+            return OTHER
         found = self._lookup(sid)
         return NONE if found is None else _SID_TYPES.get(found[1], OTHER)
 
     def user_disabled(self, sid: str) -> bool:
         w = self._w
+        if not self._local(sid):
+            raise Unobservable(f"{sid} is not in this machine's account domain")
         found = self._lookup(sid)
         if found is None:
             raise Unobservable(f"{sid} names no account")
         buffer = w.c_void_p()
-        status = w.net.NetUserGetInfo(None, found[0], 1, w.ctypes.byref(buffer))
+        status = w.net.NetUserGetInfo(None, found[0], 23, w.ctypes.byref(buffer))
         if status:
             raise w.error(status)
         try:
-            return bool(w.ctypes.cast(buffer, w.ctypes.POINTER(w.USER_INFO_1))[0].flags & 0x0002)
+            info = w.ctypes.cast(buffer, w.ctypes.POINTER(w.USER_INFO_23))[0]
+            if not info.user_sid or self._sid_string(info.user_sid) != sid:
+                raise Unobservable(f"the local account named for {sid} has another SID")
+            return bool(info.flags & 0x0002)  # UF_ACCOUNTDISABLE
         finally:
             w.net.NetApiBufferFree(buffer)
+
+    def _sid_of_name(self, qualified: str) -> str | None:
+        w = self._w
+        size, domain_size, use = w.DWORD(0), w.DWORD(0), w.DWORD()
+        w.advapi.LookupAccountNameW(None, qualified, None, w.ctypes.byref(size), None,
+                                    w.ctypes.byref(domain_size), w.ctypes.byref(use))
+        code = w.ctypes.get_last_error()
+        if code == _ERROR_NONE_MAPPED:
+            return None
+        if code != 122:  # ERROR_INSUFFICIENT_BUFFER
+            raise w.error(code)
+        sid = w.ctypes.create_string_buffer(size.value)
+        domain = w.ctypes.create_unicode_buffer(domain_size.value)
+        if not w.advapi.LookupAccountNameW(None, qualified, sid, w.ctypes.byref(size), domain,
+                                           w.ctypes.byref(domain_size), w.ctypes.byref(use)):
+            raise w.error()
+        return self._sid_string(sid)
 
     # -- Authz -------------------------------------------------------------
 
@@ -533,6 +596,10 @@ class WindowsHost:
             w.wts.WTSFreeMemoryExW(1, info, count)  # WTSTypeProcessInfoLevel1
         return Processes(tuple(owners), tuple(unattributed))
 
+    def _text(self, value: Any) -> str:
+        return (self._w.ctypes.wstring_at(value.Buffer, value.Length // 2)
+                if value.Buffer and value.Length else "")
+
     def logon_session_users(self) -> frozenset[str]:
         w = self._w
         if not self.token_elevated():
@@ -554,10 +621,19 @@ class WindowsHost:
                 if status:
                     raise w.error(w.advapi.LsaNtStatusToWinError(status))
                 try:
-                    sid = w.ctypes.cast(data, w.ctypes.POINTER(w.SECURITY_LOGON_SESSION_DATA))[0].Sid
-                    if not sid:
-                        raise Unobservable("a logon session names no account")
-                    users.add(self._sid_string(sid))
+                    session = w.ctypes.cast(data, w.ctypes.POINTER(w.SECURITY_LOGON_SESSION_DATA))[0]
+                    if session.Sid:
+                        users.add(self._sid_string(session.Sid))
+                        continue
+                    name = self._text(session.UserName)
+                    if not name:
+                        continue  # no SID and no name: no logon for an account
+                    qualified = "\\".join(filter(None, (self._text(session.LogonDomain), name)))
+                    found = self._sid_of_name(qualified)
+                    if found is None:
+                        raise Unobservable(f"a logon session of type {session.LogonType} "
+                                           f"records no SID and names no account")
+                    users.add(found)
                 finally:
                     w.secur.LsaFreeReturnBuffer(data)
         finally:
@@ -692,6 +768,13 @@ def _windows_api() -> Any:
                     ("priv", DWORD), ("home_dir", c_void_p), ("comment", c_void_p),
                     ("flags", DWORD), ("script_path", c_void_p)]
 
+    class POLICY_ACCOUNT_DOMAIN_INFO(ctypes.Structure):  # noqa: N801
+        _fields_ = [("DomainName", LSA_UNICODE_STRING), ("DomainSid", c_void_p)]
+
+    class USER_INFO_23(ctypes.Structure):  # noqa: N801
+        _fields_ = [("name", c_void_p), ("full_name", c_void_p), ("comment", c_void_p),
+                    ("flags", DWORD), ("user_sid", c_void_p)]
+
     class SECURITY_LOGON_SESSION_DATA(ctypes.Structure):  # noqa: N801
         # The leading fields only, up to the account's SID.
         _fields_ = [("Size", ULONG), ("LogonId", LUID), ("UserName", LSA_UNICODE_STRING),
@@ -743,6 +826,9 @@ def _windows_api() -> Any:
     declare(advapi.LookupAccountSidW, BOOL, LPCWSTR, c_void_p, wintypes.LPWSTR, P(DWORD),
             wintypes.LPWSTR, P(DWORD), P(DWORD))
     declare(advapi.LsaOpenPolicy, LONG, c_void_p, P(LSA_OBJECT_ATTRIBUTES), DWORD, P(c_void_p))
+    declare(advapi.LsaQueryInformationPolicy, LONG, c_void_p, ctypes.c_int, P(c_void_p))
+    declare(advapi.LookupAccountNameW, BOOL, LPCWSTR, LPCWSTR, c_void_p, P(DWORD),
+            wintypes.LPWSTR, P(DWORD), P(DWORD))
     declare(advapi.LsaEnumerateAccountRights, LONG, c_void_p, c_void_p,
             P(P(LSA_UNICODE_STRING)), P(ULONG))
     declare(advapi.LsaFreeMemory, LONG, c_void_p)
@@ -783,6 +869,7 @@ def _windows_api() -> Any:
         LSA_OBJECT_ATTRIBUTES=LSA_OBJECT_ATTRIBUTES, USER_INFO_1=USER_INFO_1,
         WTS_PROCESS_INFO_EXW=WTS_PROCESS_INFO_EXW,
         SECURITY_LOGON_SESSION_DATA=SECURITY_LOGON_SESSION_DATA,
+        POLICY_ACCOUNT_DOMAIN_INFO=POLICY_ACCOUNT_DOMAIN_INFO, USER_INFO_23=USER_INFO_23,
         BY_HANDLE_FILE_INFORMATION=BY_HANDLE_FILE_INFORMATION,
         INVALID_HANDLE_VALUE=c_void_p(-1).value, kernel=kernel, advapi=advapi, authz=authz,
         wts=wts, net=net, secur=secur, error=error)

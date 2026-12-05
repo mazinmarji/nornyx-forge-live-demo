@@ -1,7 +1,7 @@
 {
   "contract": ".nornyx/contracts/architecture_governance.nyx",
-  "generated_at": "2026-12-05T10:13:33Z",
-  "governed_input_digest": "sha256:141af646ddcb5fbf4eb8da52048e8035d55ce226fdb57c40f3fcece0e0603057",
+  "generated_at": "2026-12-05T10:35:49Z",
+  "governed_input_digest": "sha256:1ab6ba1a613db843d403b783e73827445cc9b84b4df7d714546ee84e8ac17242",
   "records": [
     "architecture_conformance_report",
     "independent_review_record",
@@ -10,5 +10,5 @@
     "approval_record"
   ],
   "schema": "nornyx.forge.evidence_manifest.v1",
-  "subject_revision": "git:e5231eda405e9325aa806379b04719bd91407957"
+  "subject_revision": "git:400707594a3ba0414ebcd38a42633af6b61ee33d"
 }
