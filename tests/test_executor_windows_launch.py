@@ -276,8 +276,7 @@ def _must_start(policy: str) -> bool:
     name another process may already hold (measured on a workstation); the
     create-only flag then refuses it rather than share it. So the private
     station must start or be refused, at the desktop step alone, as already
-    existing. A run under its own token makes it in the run's new logon
-    session, where nothing holds it."""
+    existing. (A hosted runner's did start.)"""
     if policy == "null":
         return True
     if policy == "per_run_desktop_in_interactive_station":
@@ -309,15 +308,18 @@ def test_windows_the_stub_starts_in_its_job_under_each_desktop_policy(tmp_path, 
     assert report["secrets"]["PROVIDER_KEY"] == {"set": True, "length": len(KEY)}
     assert report["user32"] == "loaded" and report["ole32"] == "initialised", report
     assert report["program_data"].lower().endswith("programdata"), report
-    expected = {"null": None, "private_station": ("nornyx-run-own-1", "Default"),
-                "per_run_desktop_in_interactive_station": (INTERACTIVE_STATION,
-                                                           "nornyx-run-own-2")}[policy]
-    if expected is not None:
-        assert (report["station"], report["desktop"]) == expected, report
+    if policy == "per_run_desktop_in_interactive_station":
+        assert (report["station"], report["desktop"]) == (INTERACTIVE_STATION,
+                                                          "nornyx-run-own-2"), report
     if policy == "private_station":
+        # Named by Windows after this process's logon session, and not the
+        # station this process is in.
+        station = report["station"]
+        assert station.startswith("Service-0x") and station.endswith("$"), report
+        assert station != _own_station() and report["desktop"] == "Default", report
         # The station the run made is gone with its last handle.
         w = WindowsLaunchPlatform()._w
-        assert not w.user32.OpenWindowStationW("nornyx-run-own-1", False, 0x0002)
+        assert not w.user32.OpenWindowStationW(station, False, 0x0002)
 
 
 @on_windows
@@ -485,13 +487,33 @@ def _gone(read, timeout: float = 15.0) -> bool:
 @pytest.mark.skipif(refusal() is not None, reason=refusal() or "")
 def test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing(tmp_path, record_property):
     """Every desktop policy, as a temporary account with the batch right only.
-    Each cell's outcome is recorded; every cell must tear down completely and
-    leave no process, logon session or profile of the account; and at least
-    one cell must start the stub and see the account's batch token."""
+    Each cell's outcome is recorded; every cell must tear down completely,
+    leave no process or profile of the account, and its own logon session
+    must end; and at least one cell must start the stub and see the
+    account's batch token.
+
+    The account's first logon is made before the cells, through the same
+    platform, and whether its session outlives it is recorded, not asserted:
+    measured on a hosted runner, the session of an account's first logon
+    stayed listed for the rest of the test whatever that logon did, while
+    every later logon's session ended with its teardown."""
     from nornyx_forge.executor_observer import windows_host  # noqa: PLC0415
 
     cells = {}
     with temporary_account() as account:
+        first = _Recorded()
+        logon = first.logon(account.name, Secret(account.password))
+        try:
+            first.unload_profile(logon, first.load_profile(logon, account.name))
+        finally:
+            first.close_logon(logon)
+        first.delete_profile(account.sid)
+        with windows_host() as host:
+            def first_listed():
+                return any(s.get("logon_id") in first.logon_ids
+                           for s in _account_sessions(host, account.sid))
+            first_logon = {"logon_ids": first.logon_ids,
+                           "session_outlived_it": not _gone(first_listed)}
         for n, policy in enumerate(POLICIES):
             run_dir = tmp_path / f"cell{n}"
             run_dir.mkdir()
@@ -504,14 +526,15 @@ def test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing(tmp_path, reco
             text = json.dumps(document)
             assert KEY not in text and account.password not in text
             with windows_host() as host:
+                def own_listed():
+                    return any(s.get("logon_id") in platform.logon_ids
+                               for s in _account_sessions(host, account.sid))
                 leftovers = {
                     "process": not _gone(lambda: account.sid in host.processes().owners),
-                    "logon_session": not _gone(
-                        lambda: account.sid in host.logon_session_users()),
+                    "logon_session": not _gone(own_listed),
                     "profile": not _gone(lambda: host.profile_present(account.sid)),
                 }
-                sessions_left = (_account_sessions(host, account.sid)
-                                 if leftovers["logon_session"] else [])
+                sessions_left = _account_sessions(host, account.sid)
             cells[policy] = {"outcome": document["outcome"],
                              "exit_code": record.exit_code,
                              "failed_step": next((s.as_document() for s in record.steps
@@ -528,9 +551,8 @@ def test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing(tmp_path, reco
                              # already withheld output that holds a secret.
                              "stdout_tail": _tail(record.stdout) if record.exit_code else None,
                              "stderr_tail": _tail(record.stderr) if record.exit_code else None}
-    cells["creator_station"] = _own_station()
-    matrix = json.dumps(cells, indent=1, sort_keys=True)
-    del cells["creator_station"]
+    matrix = json.dumps({"creator_station": _own_station(), "first_logon": first_logon,
+                         "cells": cells}, indent=1, sort_keys=True)
     assert KEY not in matrix and account.password not in matrix
     record_property("launch_matrix", matrix)
     for policy, cell in cells.items():

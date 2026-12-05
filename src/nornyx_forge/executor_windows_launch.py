@@ -8,10 +8,11 @@ WHAT THIS IS. `WindowsLaunchPlatform` implements the launcher's
   profile        LoadUserProfileW, UnloadUserProfile and DeleteProfileW;
   desktop        the station and desktop the plan's policy names, each made
                  with a DACL that grants the run's logon SID the plan's mask
-                 and nothing else. A private station is made unnamed, as the
-                 run's logon, so Windows names it after the run's own logon
-                 session; a start under a token is refused the inherited
-                 desktop, which CreateProcessWithTokenW would widen;
+                 and nothing else. A private station is made unnamed, and
+                 Windows names it after the creator's logon session; one that
+                 exists is refused, never shared. A start under a token is
+                 refused the inherited desktop, which CreateProcessWithTokenW
+                 would widen;
   job            CreateJobObjectW with the plan's limits;
   start          CreateProcessWithTokenW, suspended, with the plan's
                  environment block, working directory and desktop, and its
@@ -203,8 +204,6 @@ def _api() -> Any:
     declare(user32.CreateWindowStationW, HANDLE, LPCWSTR, DWORD, DWORD, P(SECURITY_ATTRIBUTES))
     declare(user32.GetUserObjectInformationW, BOOL, HANDLE, ctypes.c_int, c_void_p, DWORD,
             P(DWORD))
-    declare(advapi.ImpersonateLoggedOnUser, BOOL, HANDLE)
-    declare(advapi.RevertToSelf, BOOL)
     declare(user32.OpenWindowStationW, HANDLE, LPCWSTR, BOOL, DWORD)
     declare(user32.CloseWindowStation, BOOL, HANDLE)
     declare(user32.GetProcessWindowStation, HANDLE)
@@ -424,13 +423,20 @@ class WindowsLaunchPlatform:
                 attributes, descriptor = _security_attributes(
                     w, grant_sddl(logon_sid, spec.station_access))
                 try:
-                    # Unnamed: Windows names it after the logon session it is
-                    # made in, which is the run's, so it is the run's own.
-                    # WINSTA_ALL_ACCESS for the creator's own handle.
-                    held.station = self._as(logon, lambda: w.user32.CreateWindowStationW(
-                        None, CWF_CREATE_ONLY, 0x37F, w.ctypes.byref(attributes)))
+                    # Unnamed: a station cannot be made under a chosen name.
+                    # Windows names it after the creator's logon session, and
+                    # CWF_CREATE_ONLY refuses one that exists rather than
+                    # share it. Made as the run's logon instead, it is refused
+                    # (measured: access denied to a batch logon). Its DACL is
+                    # the run's logon SID alone; the creator keeps its handle,
+                    # with WINSTA_ALL_ACCESS, until the run is torn down.
+                    held.station = w.user32.CreateWindowStationW(
+                        None, CWF_CREATE_ONLY, 0x37F, w.ctypes.byref(attributes))
+                    code = w.ctypes.get_last_error()
                 finally:
                     w.kernel.LocalFree(descriptor)
+                if not held.station:
+                    raise w.error(code)
                 held.close_station = True
                 station_name = self._object_name(held.station)
             else:
@@ -458,23 +464,6 @@ class WindowsLaunchPlatform:
             except OSError:
                 pass  # the error being raised is the one to report
             raise
-
-    def _as(self, logon: Logon, make: Any) -> Any:
-        """Call `make` as the run's logon, impersonated on this thread, or as
-        this process where there is no token; a null result raises its
-        error."""
-        w = self._w
-        if logon.token is not None and not w.advapi.ImpersonateLoggedOnUser(logon.token):
-            raise w.error()
-        try:
-            made = make()
-            code = w.ctypes.get_last_error()
-        finally:
-            if logon.token is not None and not w.advapi.RevertToSelf():
-                raise w.error()  # this thread is left impersonating the run
-        if not made:
-            raise w.error(code)
-        return made
 
     def _object_name(self, handle: Any) -> str:
         w = self._w
