@@ -1641,6 +1641,9 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # readings of this host's own images, declared skips elsewhere. 46
     # collected, floor at band(46) = 42.
     "tests/test_pe_imports.py": 42,
+    # The command that writes the digest-bound preflight report. 24
+    # collected, floor at band(24) = 22; nothing in it skips.
+    "tests/test_executor_preflight_run.py": 22,
 }
 
 # Raised again, from 1120, when round-3 remediation took the suite to 1255 and
@@ -2911,14 +2914,23 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # 7010, the room below what collects 692 -> 693, and the slack the bands
 # grant 700 -> 701. NO SKIP IS ADDED.
 #
+# THE COMMAND THAT WRITES THE REPORT ADDS ONE MODULE, measured from a fresh
+# collection of this tree: tests/test_executor_preflight_run.py, 24
+# collected, floor band(24) = 22. 7812 collect across 160 modules; the
+# module-floor sum rises by 22 to 7109 and the aggregate follows to 7117,
+# keeping the same 8 above it; band(n) 7010 -> 7031, the room below what
+# collects 693 -> 695, and the slack the bands grant 701 -> 703. NO SKIP IS
+# ADDED: the module runs this host's own observer on every platform and
+# asserts what each platform yields.
+#
 # (rows below):
 #
-#     collected across tests/     7788   (159 modules)
-#     sum of the module floors    7087
-#     band(7788) = ceil(0.9*n)    7010
-#     MINIMUM_COLLECTED           7095
+#     collected across tests/     7812   (160 modules)
+#     sum of the module floors    7109
+#     band(7812) = ceil(0.9*n)    7031
+#     MINIMUM_COLLECTED           7117
 #     above the module sum          8
-#     below what collects         693
+#     below what collects         695
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3140,7 +3152,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 701 in total, and the aggregate refuses
+# per-module bands already grant 703 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3409,7 +3421,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7095
+MINIMUM_COLLECTED = 7117
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
@@ -3714,6 +3726,7 @@ REQUIRED_MODULES = (
     "tests/test_executor_preflight.py",
     "tests/test_executor_observer.py",
     "tests/test_pe_imports.py",
+    "tests/test_executor_preflight_run.py",
 )
 
 

@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-05T13:29:17Z",
-  "governed_input_digest": "sha256:7cb9cc64863c3d2c1aa11244839ebcf08c5a6aa5a667f138d953f439b361945b",
+  "generated_at": "2026-12-05T13:46:06Z",
+  "governed_input_digest": "sha256:699be1d3310b8d21cd375d6869db44d7c067630221a925801b19dcf733ba29bd",
   "producer": "scripts/check_architecture.py",
   "report": {
     "checks": [
@@ -38,6 +38,7 @@
       "nornyx_forge.executor_contract",
       "nornyx_forge.executor_observer",
       "nornyx_forge.executor_preflight",
+      "nornyx_forge.executor_preflight_run",
       "nornyx_forge.experience",
       "nornyx_forge.experience_build",
       "nornyx_forge.experience_journey",
@@ -91,6 +92,7 @@
       "module.executor_contract",
       "module.executor_observer",
       "module.executor_preflight",
+      "module.executor_preflight_run",
       "module.experience",
       "module.experience_build",
       "module.experience_journey",
@@ -142,5 +144,5 @@
     "violations": []
   },
   "schema": "nornyx.forge.architecture_report.v1",
-  "subject_revision": "git:6d1b6d7b323fb3992151fbc5fdbccf90793b9fad"
+  "subject_revision": "git:eac752a839cb0e55c1f8b83cdbf3ba7fcbdd4105"
 }

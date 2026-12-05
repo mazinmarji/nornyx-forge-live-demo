@@ -1157,6 +1157,12 @@ forbidden = {
         "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
         "tempfile", "urllib",
     },
+    # The report writer reads a contract, has the observer read the host and
+    # writes one new file: it starts nothing and calls no system function.
+    "src/nornyx_forge/executor_preflight_run.py": {
+        "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
+        "tempfile", "urllib", "ctypes",
+    },
 }
 for relative, banned in forbidden.items():
     path = ROOT / relative

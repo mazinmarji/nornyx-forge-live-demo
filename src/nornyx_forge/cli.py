@@ -246,6 +246,33 @@ def verify_journey_receipt(
     raise typer.Exit(0 if verdict.verified else 1)
 
 
+@app.command("executor-preflight")
+def executor_preflight(
+    contract: Path = typer.Option(..., help="The executor contract, a JSON document."),
+    out: Path = typer.Option(..., help="Where to write the report. It must not exist."),
+    expect_contract_sha256: str | None = typer.Option(
+        None, help="The contract digest obtained out of band, checked before the host is read."),
+) -> None:
+    """Read this Windows host for one executor contract and write the
+    digest-bound preflight report. Read-only: it starts no process and changes
+    no account, right or permission.
+
+    Prints the report's sha256: a gate binds a run to that digest, so keep it
+    where the report's holder cannot rewrite it. Exit 0 when the host holds
+    the contract; 2 when it does not, with the report written all the same;
+    1 when no report could be written.
+    """
+    from .executor_preflight_run import PreflightRunRefused, run_preflight
+
+    try:
+        result = run_preflight(contract, out, expect_contract_sha256=expect_contract_sha256)
+    except PreflightRunRefused as exc:
+        typer.echo(json.dumps({"written": False, "problems": exc.problems}))
+        raise typer.Exit(1) from exc
+    typer.echo(json.dumps({"written": True, **result.as_dict()}))
+    raise typer.Exit(0 if result.verdict == "pass" else 2)
+
+
 _NEEDS_DEMO = ("this host's platform word comes from the onboarding surface, which needs "
                "the `demo` extra; install it to export or to compare against a project")
 
