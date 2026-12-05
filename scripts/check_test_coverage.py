@@ -1688,9 +1688,10 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     "tests/test_executor_preflight_run.py": 22,
     # The launch plan: the environment constructed from the contract's names,
     # the desktop each policy gets, the command line read back by the Windows
-    # parse, and the token judged before it is used. 78 collected, floor at
-    # band(78) = 71; nothing in it skips.
-    "tests/test_executor_launch.py": 71,
+    # parse, the command line measured in UTF-16 code units, and the token
+    # judged before it is used. 79 collected, floor at band(79) = 72; nothing
+    # in it skips.
+    "tests/test_executor_launch.py": 72,
     # The launcher, against a platform that records every call: the start's
     # order, teardown of exactly what exists on every path, and where the
     # secrets go. 39 collected, floor at band(39) = 36; nothing in it skips.
@@ -3010,10 +3011,12 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 #
 # THE WINDOWS LAUNCH PLATFORM ADDS ONE MODULE, measured from a fresh
 # collection of this tree: tests/test_executor_windows_launch.py, 22
-# collected, floor band(22) = 20. 7958 collect across 163 modules; the
-# module-floor sum rises by 20 to 7242 and the aggregate follows to 7250,
-# keeping the same 8 above it; band(n) 7143 -> 7163, the room below what
-# collects 706 -> 708, and the slack the bands grant 714 -> 716. TEN SKIPS
+# collected, floor band(22) = 20; and tests/test_executor_launch.py grows
+# 78 -> 79 (the command line measured in UTF-16 code units), floor band(79)
+# = 72. 7959 collect across 163 modules; the module-floor sum rises by 21 to
+# 7243 and the aggregate follows to 7251, keeping the same 8 above it;
+# band(n) 7143 -> 7164, the room below what collects 706 -> 708, and the
+# slack the bands grant 714 -> 716. TEN SKIPS
 # ARE DECLARED, twelve skipped cases with the policy test's three: eight drive
 # the launch platform on Windows (seven start real processes, and one is
 # refused a desktop made beforehand under its name), and two need a temporary
@@ -3021,10 +3024,10 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 #
 # (rows below):
 #
-#     collected across tests/     7958   (163 modules)
-#     sum of the module floors    7242
-#     band(7958) = ceil(0.9*n)    7163
-#     MINIMUM_COLLECTED           7250
+#     collected across tests/     7959   (163 modules)
+#     sum of the module floors    7243
+#     band(7959) = ceil(0.9*n)    7164
+#     MINIMUM_COLLECTED           7251
 #     above the module sum          8
 #     below what collects         708
 #
@@ -3517,7 +3520,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7250
+MINIMUM_COLLECTED = 7251
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the

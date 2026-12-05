@@ -125,6 +125,10 @@ def test_a_token_start_refuses_a_command_line_the_call_cannot_take():
     check_token_command_line("a" * MAX_COMMAND_LINE)
     with pytest.raises(OSError, match="CreateProcessWithTokenW takes at most 1023"):
         check_token_command_line("a" * (MAX_COMMAND_LINE + 1))
+    # 512 characters outside the Basic Multilingual Plane are 1024 code units.
+    check_token_command_line("\U0001F600" * 511 + "a")
+    with pytest.raises(OSError, match="1024 UTF-16 code units"):
+        check_token_command_line("\U0001F600" * 512)
     assert len(STUB_SOURCE) > MAX_COMMAND_LINE  # why the stub runs from a file
 
 

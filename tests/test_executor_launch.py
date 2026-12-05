@@ -22,6 +22,7 @@ from nornyx_forge.executor_launch import (
     Secret,
     Station,
     TokenFacts,
+    command_line_units,
     desktop_plan,
     disclosed,
     judge_token,
@@ -180,7 +181,24 @@ def test_a_command_line_the_token_start_cannot_take_is_refused():
     exe = len('"C:\\zf\\codex\\codex.exe" ')
     assert len(_plan(arguments=["a" * (1_023 - exe)]).command_line) == 1_023
     assert _refusal(arguments=["a" * (1_024 - exe)]) == (
-        "the command line is 1024 characters; CreateProcessWithTokenW takes at most 1023",)
+        "the command line is 1024 UTF-16 code units; "
+        "CreateProcessWithTokenW takes at most 1023",)
+
+
+def test_the_command_line_is_measured_in_utf16_code_units():
+    """A character outside the Basic Multilingual Plane is one to len() and
+    two to the wide command line the call takes, so the limit is counted in
+    UTF-16 code units."""
+    exe = len('"C:\\zf\\codex\\codex.exe" ')
+    wide = "\U0001F600"
+    fits = (1_023 - exe) // 2
+    assert command_line_units(_plan(arguments=[wide * fits]).command_line) == exe + 2 * fits
+    over = fits + 1
+    command_line = f'"C:\\zf\\codex\\codex.exe" {wide * over}'
+    assert len(command_line) < 1_023 < command_line_units(command_line)
+    assert _refusal(arguments=[wide * over]) == (
+        f"the command line is {exe + 2 * over} UTF-16 code units; "
+        "CreateProcessWithTokenW takes at most 1023",)
 
 
 def test_an_unknown_working_directory_is_refused():

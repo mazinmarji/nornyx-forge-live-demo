@@ -114,18 +114,28 @@ RUN_DESKTOP_ACCESS = 0x00C7
 #: cancelled, user32 initialises on a desktop granting 0xc7 alone).
 RUN_STATION_ACCESS = 0x0002037F
 
-#: The longest command line a run may have, in characters, its NUL excluded.
-#: A runner's process is started under its own token, through
+#: The longest command line a run may have, in UTF-16 code units, its NUL
+#: excluded. A runner's process is started under its own token, through
 #: CreateProcessWithTokenW, whose documentation limits the command line to
-#: 1024 characters. 1023 fits that limit whether or not it counts the NUL.
-#: CreateProcess's own limit, 32766, is not the one that applies.
+#: 1024 characters: wide characters, so a character outside the Basic
+#: Multilingual Plane takes two. 1023 fits that limit whether or not it
+#: counts the NUL. CreateProcess's own limit, 32766, is not the one that
+#: applies.
 MAX_COMMAND_LINE = 1_023
+
+
+def command_line_units(command_line: str) -> int:
+    """The UTF-16 code units `command_line` takes as a wide string: Python's
+    len() counts a character outside the Basic Multilingual Plane as one,
+    and Windows as two."""
+    return len(command_line.encode("utf-16-le", "surrogatepass")) // 2
 
 
 def command_line_problem(command_line: str) -> str | None:
     """Why the token start cannot take `command_line`, or None if it can."""
-    if len(command_line) > MAX_COMMAND_LINE:
-        return (f"the command line is {len(command_line)} characters; "
+    units = command_line_units(command_line)
+    if units > MAX_COMMAND_LINE:
+        return (f"the command line is {units} UTF-16 code units; "
                 f"CreateProcessWithTokenW takes at most {MAX_COMMAND_LINE}")
     return None
 
