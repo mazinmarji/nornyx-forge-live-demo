@@ -37,7 +37,7 @@ from executor_fixtures import (
     passing_observation,
 )
 
-from nornyx_forge.executor_contract import load_contract
+from nornyx_forge.executor_contract import ACCOUNT_ROLES, LOGON_RIGHT_OF, load_contract
 from nornyx_forge.executor_observer import (
     BATCH,
     DIRECTORY,
@@ -46,6 +46,8 @@ from nornyx_forge.executor_observer import (
     INTERACTIVE,
     LOCAL,
     LOCAL_ACCOUNT,
+    LOGON_SIDS,
+    LOGON_TYPE_SID,
     NONE,
     OTHER,
     REPARSE_POINT,
@@ -214,6 +216,14 @@ def test_each_principal_is_read_as_the_token_its_role_logs_on_with():
     observe(host.contract, host)
     asked = {arg for name, arg in host.calls if name == "groups"}
     assert asked == set(subjects.values())
+
+
+def test_each_account_role_is_read_as_the_logon_type_its_contract_makes_it_hold():
+    assert set(LOGON_RIGHT_OF) == set(ACCOUNT_ROLES)
+    for role, right in LOGON_RIGHT_OF.items():
+        assert LOGON_SIDS[role] == (LOCAL, LOCAL_ACCOUNT, LOGON_TYPE_SID[right]), role
+    assert LOGON_TYPE_SID == {"SeBatchLogonRight": BATCH,
+                              "SeInteractiveLogonRight": INTERACTIVE}
 
 
 def test_objects_are_examined_as_their_rules_name_and_ancestors_as_every_other_principal():

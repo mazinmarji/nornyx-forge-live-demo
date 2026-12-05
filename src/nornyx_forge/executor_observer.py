@@ -53,9 +53,10 @@ HOW EACH FACT IS READ:
 THE LOGON SIDS. Authz computes a SID's groups from the account database and
 the always-present well-known SIDs. It does not add the SIDs a logon itself
 carries, so the observer adds the ones a contract fixes: LOCAL and "Local
-account" for every account principal, BATCH for a runner (its contract makes
-it hold the batch logon right) and INTERACTIVE for a sandbox account (its
-contract denies it every other logon type). This assumes the principals are
+account" for every account principal, and the SID of the logon type its role
+must hold the right for (`LOGON_RIGHT_OF`): BATCH for a runner, INTERACTIVE
+for a sandbox account. The contract and the observer read that type from one
+table, so the token read here is the logon the contract requires. This assumes the principals are
 local accounts, which is what an executor contract names. A group principal
 is read as its own SID alone, without groups: the access granted through
 that group.
@@ -79,6 +80,7 @@ from typing import Any, Protocol, TypeVar
 
 from nornyx_forge.executor_contract import (
     ACCOUNT_ROLES,
+    LOGON_RIGHT_OF,
     LOGON_RIGHTS,
     ExecutorContract,
     Kind,
@@ -93,12 +95,18 @@ LOCAL_ACCOUNT = "S-1-5-113"
 BATCH = "S-1-5-3"
 INTERACTIVE = "S-1-5-4"
 
-#: The SIDs a logon adds that Authz does not, by the principal's role.
+#: The SID a logon adds for its type, by the logon right that type needs.
+LOGON_TYPE_SID: Mapping[str, str] = {
+    "SeBatchLogonRight": BATCH,
+    "SeInteractiveLogonRight": INTERACTIVE,
+}
+
+#: The SIDs a logon adds that Authz does not, by the principal's role: the
+#: logon type is the one the contract makes the role hold (LOGON_RIGHT_OF).
 LOGON_SIDS: Mapping[Role, tuple[str, ...]] = {
-    Role.ADMINISTRATIVE: (LOCAL, LOCAL_ACCOUNT),
-    Role.RUNNER: (LOCAL, LOCAL_ACCOUNT, BATCH),
-    Role.SANDBOX: (LOCAL, LOCAL_ACCOUNT, INTERACTIVE),
-    Role.SANDBOX_GROUP: (),
+    role: () if role is Role.SANDBOX_GROUP else (LOCAL, LOCAL_ACCOUNT) + tuple(
+        LOGON_TYPE_SID[LOGON_RIGHT_OF[role]] for _ in (0,) if role in LOGON_RIGHT_OF)
+    for role in Role
 }
 
 #: What `Host.account_kind` answers.

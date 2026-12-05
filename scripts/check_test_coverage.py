@@ -1604,20 +1604,20 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     "tests/test_governed_run_acceptance.py": 44,
     # The executor contract's shape, its rules each refusing on its own with
     # its reason, every reason reported, its digest, and the protected
-    # ancestors of its persistent objects, 67 collected, floor at
-    # band(67) = 61.
-    "tests/test_executor_contract.py": 61,
+    # ancestors of its persistent objects, and the logon right each account
+    # role runs with, 68 collected, floor at band(68) = 62.
+    "tests/test_executor_contract.py": 62,
     # The preflight's comparison: a matching host passes, each pinned input
     # changed in turn refuses with its own code, every fact unobserved in
     # turn refuses, effective access read by mask on each object and on each
     # directory above it, and a report read back only with its bound digest,
-    # 134 collected, floor at band(134) = 121.
-    "tests/test_executor_preflight.py": 121,
+    # 136 collected, floor at band(136) = 123.
+    "tests/test_executor_preflight.py": 123,
     # The observer: a scripted host asked for exactly what a contract names,
     # as the token each role logs on with, every failed read unobserved; and
-    # six readings of a real Windows host, declared skips elsewhere. 43
-    # collected, floor at band(43) = 39.
-    "tests/test_executor_observer.py": 39,
+    # six readings of a real Windows host, declared skips elsewhere. 44
+    # collected, floor at band(44) = 40.
+    "tests/test_executor_observer.py": 40,
 }
 
 # Raised again, from 1120, when round-3 remediation took the suite to 1255 and
@@ -2857,12 +2857,21 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # room below what collects stays 680, and the slack the bands grant stays
 # 688, the module still 4 above its band. NO SKIP IS ADDED.
 #
+# Its review requires the logon right each account role runs with:
+# tests/test_executor_contract.py 67 -> 68 (floor band(68) = 62),
+# tests/test_executor_preflight.py 134 -> 136 (floor band(136) = 123) and
+# tests/test_executor_observer.py 43 -> 44 (floor band(44) = 40), re-measured
+# from a fresh collection. 7653 collect across 158 modules; the module-floor
+# sum rises by 4 to 6965 and the aggregate follows to 6973, keeping the same
+# 8 above it; band(n) 6885 -> 6888, the room below what collects stays 680,
+# and the slack the bands grant stays 688. NO SKIP IS ADDED.
+#
 # (rows below):
 #
-#     collected across tests/     7649   (158 modules)
-#     sum of the module floors    6961
-#     band(7649) = ceil(0.9*n)    6885
-#     MINIMUM_COLLECTED           6969
+#     collected across tests/     7653   (158 modules)
+#     sum of the module floors    6965
+#     band(7653) = ceil(0.9*n)    6888
+#     MINIMUM_COLLECTED           6973
 #     above the module sum          8
 #     below what collects         680
 #
@@ -3355,7 +3364,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 6969
+MINIMUM_COLLECTED = 6973
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the

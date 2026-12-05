@@ -123,6 +123,14 @@ DRIFTS: list[tuple[str, Drift, Code, str]] = [
      lambda o: _principal(o, RUNNER, rights=P.principals[RUNNER].rights
                           | {"SeDenyBatchLogonRight"}),
      Code.RIGHT_FORBIDDEN, "principal runner"),
+    ("sandbox account lost the interactive right it logs on with",
+     lambda o: _principal(o, SANDBOX_OFFLINE, rights=P.principals[SANDBOX_OFFLINE].rights
+                          - {"SeInteractiveLogonRight"}),
+     Code.RIGHT_MISSING, "principal sandbox_offline"),
+    ("sandbox account denied the interactive logon it needs",
+     lambda o: _principal(o, SANDBOX_ONLINE, rights=P.principals[SANDBOX_ONLINE].rights
+                          | {"SeDenyInteractiveLogonRight"}),
+     Code.RIGHT_FORBIDDEN, "principal sandbox_online"),
     ("runner may log on interactively",
      lambda o: _principal(o, RUNNER, rights=P.principals[RUNNER].rights
                           | {"SeInteractiveLogonRight"}),

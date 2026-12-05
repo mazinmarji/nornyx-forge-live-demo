@@ -155,7 +155,14 @@ LOGON_RIGHTS = frozenset({
     "SeDenyRemoteInteractiveLogonRight",
     "SeDenyServiceLogonRight",
 })
-RUNNER_HOLDS = frozenset({"SeBatchLogonRight"})
+#: The logon right each account role logs on with: a runner as a batch job,
+#: a sandbox account interactively (its contract denies it every other logon
+#: type). Each role must hold its right, and so name its denial as absent
+#: (DENIAL_OF); the observer reads each role as a logon of that type.
+LOGON_RIGHT_OF: Mapping[Role, str] = {
+    Role.RUNNER: "SeBatchLogonRight",
+    Role.SANDBOX: "SeInteractiveLogonRight",
+}
 #: Each allow right and the denial that overrides it.
 DENIAL_OF: Mapping[str, str] = {
     "SeBatchLogonRight": "SeDenyBatchLogonRight",
@@ -527,8 +534,10 @@ def _rules(r: _Reader, principals: tuple[Principal, ...], objects: tuple[Executo
             continue
         if ADMINISTRATORS_SID not in p.not_member_of:
             r.fail(where, f"must name Administrators ({ADMINISTRATORS_SID}) as a forbidden group")
-        if p.role is Role.RUNNER and not RUNNER_HOLDS <= p.rights_held:
-            r.fail(where, "a runner must hold SeBatchLogonRight")
+        logon = LOGON_RIGHT_OF.get(p.role)
+        if logon is not None and logon not in p.rights_held:
+            noun = "runner" if p.role is Role.RUNNER else "sandbox account"
+            r.fail(where, f"a {noun} must hold {logon}: it is the logon it runs with")
         if p.role is Role.SANDBOX and not SANDBOX_DENIALS <= p.rights_held:
             missing = ", ".join(sorted(SANDBOX_DENIALS - p.rights_held))
             r.fail(where, f"a sandbox account must hold {missing}")

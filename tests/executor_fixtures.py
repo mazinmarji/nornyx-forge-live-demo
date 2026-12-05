@@ -28,6 +28,8 @@ SEED_SHA = "3" * 64
 
 DENIALS = ["SeDenyBatchLogonRight", "SeDenyNetworkLogonRight",
            "SeDenyRemoteInteractiveLogonRight", "SeDenyServiceLogonRight"]
+#: A sandbox account logs on interactively, and every other way is denied.
+SANDBOX_HELD = [*DENIALS, "SeInteractiveLogonRight"]
 
 #: Effective masks the passing host grants.
 READ_EXECUTE = 0x1200A9
@@ -67,9 +69,11 @@ def contract_document() -> dict[str, Any]:
                        held=["SeBatchLogonRight"],
                        absent=["SeDenyBatchLogonRight", "SeInteractiveLogonRight"]),
             _principal("sandbox_offline", "sandbox", SANDBOX_OFFLINE,
-                       member_of=[USERS, SANDBOX_GROUP], held=DENIALS),
+                       member_of=[USERS, SANDBOX_GROUP], held=SANDBOX_HELD,
+                       absent=["SeDenyInteractiveLogonRight"]),
             _principal("sandbox_online", "sandbox", SANDBOX_ONLINE,
-                       member_of=[USERS, SANDBOX_GROUP], held=DENIALS),
+                       member_of=[USERS, SANDBOX_GROUP], held=SANDBOX_HELD,
+                       absent=["SeDenyInteractiveLogonRight"]),
             _principal("sandbox_group", "sandbox_group", SANDBOX_GROUP),
         ],
         "objects": [
@@ -138,11 +142,11 @@ def passing_observation() -> Observation:
                                    processes=0, profile_present=False),
             SANDBOX_OFFLINE: PrincipalFacts(exists=True, enabled=True,
                                             groups=frozenset({USERS, SANDBOX_GROUP}),
-                                            rights=frozenset(DENIALS),
+                                            rights=frozenset(SANDBOX_HELD),
                                             processes=0, profile_present=False),
             SANDBOX_ONLINE: PrincipalFacts(exists=True, enabled=True,
                                            groups=frozenset({USERS, SANDBOX_GROUP}),
-                                           rights=frozenset(DENIALS),
+                                           rights=frozenset(SANDBOX_HELD),
                                            processes=0, profile_present=False),
             SANDBOX_GROUP: PrincipalFacts(exists=True, enabled=True, groups=frozenset(),
                                           rights=frozenset(), processes=None,
