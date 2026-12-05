@@ -3,28 +3,28 @@
     "human_review": "not_performed",
     "records": []
   },
-  "contract_set_digest": "sha256:cfda899637c3ebda31c3b5ff2cad7498d68ca43d441d65e03c97a96b491ae09f",
-  "control_pack_digest": "sha256:2e132d7730ace0f3b0fd43bae3f743bd4842c046345b2be6fd410b9b1bcc0a88",
+  "contract_set_digest": "sha256:1fb8b7d19077eb9128123a80f1c5df630c08ad23c947e2e661ce53d4316c7559",
+  "control_pack_digest": "sha256:bf2bebef1a6e4fe7553c220e6de14e75a591a88990f22cb2d423320fb72dd377",
   "digests": {
-    "architecture_contract": "sha256:4e4429e9bfa7cad8cb994ff4549da4d357ecd69b6c395f1f76c714e7a87e4b73",
-    "evidence_index": "sha256:98ebb47773c55fb592316346951638cc68545a1e0c60b8cc434d3ca90fda9d26",
-    "evidence_manifest": "sha256:c192cf65a3d6dddf524c9bfdb734b8be91d225cc93804298beafc527f0e9c50c",
+    "architecture_contract": "sha256:5d726075fc1f12fa316eb5b85ed81b8c7f3de557a8b0a1a75c55006d27dbf367",
+    "evidence_index": "sha256:a16a592aa6c1373c40b9615b6c4f8e1a20d47a2a74e57e25bdba98155f27021a",
+    "evidence_manifest": "sha256:61ca656618d5cbb4ad74dfeca743d9b73e8e0e3792b4177cd237d4415e16cb15",
     "forge_control_contract": "sha256:072ef9ceaea8c997add695b9dbb81ac6e706e20f577d63bcdbc2fc3fb33e7764",
-    "independent_review_record": "sha256:edc638ceebde361c9f510eec1aff45249566fc7ebc94202c205d6a52a32757b0",
-    "runtime_contract": "sha256:178ec6614400de58ef34daae4f01c6de38b6a9e5179ec90ec9b0e20324edd17a"
+    "independent_review_record": "sha256:fa58a28798e42b6b1ac49c433b19be93736a07f62184eae0fca88441fb6deda4",
+    "runtime_contract": "sha256:12e0ab9e20c94dc7b81e6faa82c488a754826b1adcec17b29fccf72871495225"
   },
-  "evidence_manifest_digest": "sha256:af6eec308c4f47f290e0938f7c0f1178f6986d184c49ead6cf3d7a0a0833e2e2",
-  "generated_at": "2026-12-05T17:15:24Z",
-  "governed_input_digest": "sha256:4a6ecef331cf36c09ef7f1bda15a40226bc6f9eba6c5b64661e7e54a29775c16",
+  "evidence_manifest_digest": "sha256:05c748c95e62c3a4f432856b0731a8dcf0e90df28656b61f1506c04da68f9261",
+  "generated_at": "2026-12-05T17:23:30Z",
+  "governed_input_digest": "sha256:5ad3bd6d9fea651f33f3d93c83087763e665fd8ccf5a4f2a0042d3acb9de67e6",
   "independent_review": {
     "artifact": "evidence/architecture_independent_review.json",
     "embedded": true,
     "status": "observed"
   },
-  "inspection_subject_digest": "sha256:d6942af7282d0938c6ca55a9e569aa59e79e17af6ba86235a70c382e1be9891d",
+  "inspection_subject_digest": "sha256:32f2298e7da9ca415c68baa0f34dcbc014b21a476f877bcc52e5309d7649ead1",
   "note": "governed_input_digest is what a human authored. contract_set_digest is the settled governance contracts. inspection_subject_digest is exactly what the independent inspectors reviewed, and moves if either moves. source_commit is provenance only.",
   "production_approval": "not_granted",
   "schema": "nornyx.forge.review_binding.v1",
-  "source_commit": "git:0e6d08746796dc48696aa1f495627e6927863f05",
-  "subject_revision": "git:0e6d08746796dc48696aa1f495627e6927863f05"
+  "source_commit": "git:90b0316e9447443343ea45fa578726e298124c1e",
+  "subject_revision": "git:90b0316e9447443343ea45fa578726e298124c1e"
 }

@@ -61,7 +61,6 @@ LOGON32_PROVIDER_DEFAULT = 0
 INTERACTIVE_STATION = "WinSta0"
 SE_GROUP_ENABLED = 0x00000004
 SE_GROUP_LOGON_ID = 0xC0000000
-STILL_ACTIVE = 259
 WAIT_TIMEOUT = 0x102
 ERROR_FILE_NOT_FOUND = 2
 ERROR_PATH_NOT_FOUND = 3
@@ -746,12 +745,15 @@ class WindowsLaunchPlatform:
                         bytes(process.out.get("stderr", b"")), process.truncated[0])
 
     def end_process(self, process: Process) -> None:
+        """End the process unless it has exited. Whether it has is its
+        handle's signaled state: its exit code cannot say, because a process
+        may itself exit with STILL_ACTIVE's value, 259."""
         w = self._w
-        code = w.DWORD()
-        if not w.kernel.GetExitCodeProcess(process.handle, w.ctypes.byref(code)):
-            raise w.error()
-        if code.value != STILL_ACTIVE:
+        state = w.kernel.WaitForSingleObject(process.handle, 0)
+        if state == 0:
             return
+        if state != WAIT_TIMEOUT:
+            raise w.error()
         if not w.kernel.TerminateProcess(process.handle, 1):
             raise w.error()
         result = w.kernel.WaitForSingleObject(process.handle, END_GRACE_SECONDS * 1000)

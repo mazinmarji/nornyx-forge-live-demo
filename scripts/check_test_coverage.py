@@ -46,7 +46,7 @@ _OBSERVER_ON_WINDOWS = (
     'form through a scripted host in the same module.'
 )
 _LAUNCH_ON_WINDOWS = (
-    "Windows is the SUBJECT of all six: they start a real process through the Windows "
+    "Windows is the SUBJECT of all seven: they start a real process through the Windows "
     "launch platform -- a real job, real pipes, a real desktop under each policy, a real "
     "suspended start, wait, timeout and teardown, and a job's process list read and ended "
     "-- as this process's own user, which needs "
@@ -387,6 +387,8 @@ EXPECTED_SKIPS = {
     "tests/test_executor_windows_launch.py::test_windows_output_holding_the_key_is_withheld":
         _LAUNCH_ON_WINDOWS,
     "tests/test_executor_windows_launch.py::test_windows_the_job_listing_grows_and_a_failed_listing_still_ends_the_job":
+        _LAUNCH_ON_WINDOWS,
+    "tests/test_executor_windows_launch.py::test_windows_a_process_that_exits_with_still_actives_value_has_exited":
         _LAUNCH_ON_WINDOWS,
     "tests/test_executor_windows_launch.py::test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing":
         _TEMPORARY_ACCOUNT,
@@ -1693,8 +1695,8 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # The Windows launch platform: the stub's own report and its imports, and
     # the platform refusing off Windows, on every platform; five tests that
     # start real processes as this process's own user, and two as a temporary
-    # account, declared skips elsewhere. 17 collected, floor at band(17) = 16.
-    "tests/test_executor_windows_launch.py": 16,
+    # account, declared skips elsewhere. 18 collected, floor at band(18) = 17.
+    "tests/test_executor_windows_launch.py": 17,
 }
 
 # Raised again, from 1120, when round-3 remediation took the suite to 1255 and
@@ -3004,21 +3006,21 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # every platform.
 #
 # THE WINDOWS LAUNCH PLATFORM ADDS ONE MODULE, measured from a fresh
-# collection of this tree: tests/test_executor_windows_launch.py, 17
-# collected, floor band(17) = 16. 7953 collect across 163 modules; the
-# module-floor sum rises by 16 to 7238 and the aggregate follows to 7246,
-# keeping the same 8 above it; band(n) 7143 -> 7158, the room below what
-# collects 706 -> 707, and the slack the bands grant 714 -> 715. EIGHT SKIPS
-# ARE DECLARED, ten skipped cases with the policy test's three: six start
+# collection of this tree: tests/test_executor_windows_launch.py, 18
+# collected, floor band(18) = 17. 7954 collect across 163 modules; the
+# module-floor sum rises by 17 to 7239 and the aggregate follows to 7247,
+# keeping the same 8 above it; band(n) 7143 -> 7159, the room below what
+# collects 706 -> 707, and the slack the bands grant 714 -> 715. NINE SKIPS
+# ARE DECLARED, eleven skipped cases with the policy test's three: seven start
 # real processes on Windows, and two need a temporary account that only the
 # windows-runtime job makes. That job runs the module and refuses a skip.
 #
 # (rows below):
 #
-#     collected across tests/     7953   (163 modules)
-#     sum of the module floors    7238
-#     band(7953) = ceil(0.9*n)    7158
-#     MINIMUM_COLLECTED           7246
+#     collected across tests/     7954   (163 modules)
+#     sum of the module floors    7239
+#     band(7954) = ceil(0.9*n)    7159
+#     MINIMUM_COLLECTED           7247
 #     above the module sum          8
 #     below what collects         707
 #
@@ -3511,7 +3513,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7246
+MINIMUM_COLLECTED = 7247
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the

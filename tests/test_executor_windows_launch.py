@@ -365,6 +365,16 @@ def test_windows_output_holding_the_key_is_withheld(tmp_path):
 
 
 @on_windows
+def test_windows_a_process_that_exits_with_still_actives_value_has_exited(tmp_path):
+    """259 is STILL_ACTIVE's value, and a process may exit with it. The run
+    has still exited, and its teardown neither ends it again nor fails."""
+    record = _run_own(tmp_path, script="import sys; sys.exit(259)")
+    assert record.outcome is Outcome.EXITED and record.exit_code == 259, record.as_document()
+    assert record.teardown_complete, record.as_document()
+    assert all(s.ok for s in record.steps), record.as_document()
+
+
+@on_windows
 def test_windows_the_job_listing_grows_and_a_failed_listing_still_ends_the_job(monkeypatch):
     """A job's process list is read into a buffer that grows until it holds
     every process: here from one slot to three processes. And a listing that

@@ -542,14 +542,14 @@ jobs:
               for name in skipped:
                   print(f"  {name}")
               sys.exit(1)
-          if len(cases) < 968:
-              print("the windows job collected fewer than 968 tests. Its fifteen modules "
-                    "carry 974 here (7/14/15/17/19/23/46/54/61/61/73/78/97/97/312), so this floor is 974 - 7 + 1, "
+          if len(cases) < 969:
+              print("the windows job collected fewer than 969 tests. Its fifteen modules "
+                    "carry 975 here (7/14/15/18/19/23/46/54/61/61/73/78/97/97/312), so this floor is 975 - 7 + 1, "
                     "one above what is left when the SMALLEST module -- 7 tests, "
                     "tests/test_standing_obligations_windows.py -- stops running: below it, at "
                     "least one WHOLE module is no longer running in this job. The old "
                     "floor of 60 is clear of any FIVE of these fifteen -- the five smallest "
-                    "carry 72 -- so five whole modules could vanish beneath "
+                    "carry 73 -- so five whole modules could vanish beneath "
                     "it. These numbers are not maintained by hand: "
                     "test_the_windows_job_floor_is_the_arithmetic_it_states collects "
                     "the modules this command names and holds the floor, and this "
