@@ -1695,8 +1695,8 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # The Windows launch platform: the stub's own report and its imports, and
     # the platform refusing off Windows, on every platform; five tests that
     # start real processes as this process's own user, and two as a temporary
-    # account, declared skips elsewhere. 18 collected, floor at band(18) = 17.
-    "tests/test_executor_windows_launch.py": 17,
+    # account, declared skips elsewhere. 20 collected, floor at band(20) = 18.
+    "tests/test_executor_windows_launch.py": 18,
 }
 
 # Raised again, from 1120, when round-3 remediation took the suite to 1255 and
@@ -3006,23 +3006,23 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # every platform.
 #
 # THE WINDOWS LAUNCH PLATFORM ADDS ONE MODULE, measured from a fresh
-# collection of this tree: tests/test_executor_windows_launch.py, 18
-# collected, floor band(18) = 17. 7954 collect across 163 modules; the
-# module-floor sum rises by 17 to 7239 and the aggregate follows to 7247,
-# keeping the same 8 above it; band(n) 7143 -> 7159, the room below what
-# collects 706 -> 707, and the slack the bands grant 714 -> 715. NINE SKIPS
+# collection of this tree: tests/test_executor_windows_launch.py, 20
+# collected, floor band(20) = 18. 7956 collect across 163 modules; the
+# module-floor sum rises by 18 to 7240 and the aggregate follows to 7248,
+# keeping the same 8 above it; band(n) 7143 -> 7161, the room below what
+# collects 706 -> 708, and the slack the bands grant 714 -> 716. NINE SKIPS
 # ARE DECLARED, eleven skipped cases with the policy test's three: seven start
 # real processes on Windows, and two need a temporary account that only the
 # windows-runtime job makes. That job runs the module and refuses a skip.
 #
 # (rows below):
 #
-#     collected across tests/     7954   (163 modules)
-#     sum of the module floors    7239
-#     band(7954) = ceil(0.9*n)    7159
-#     MINIMUM_COLLECTED           7247
+#     collected across tests/     7956   (163 modules)
+#     sum of the module floors    7240
+#     band(7956) = ceil(0.9*n)    7161
+#     MINIMUM_COLLECTED           7248
 #     above the module sum          8
-#     below what collects         707
+#     below what collects         708
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3244,7 +3244,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 715 in total, and the aggregate refuses
+# per-module bands already grant 716 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3513,7 +3513,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7247
+MINIMUM_COLLECTED = 7248
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the

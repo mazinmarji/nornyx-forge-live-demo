@@ -140,6 +140,73 @@ def test_a_token_start_is_refused_the_inherited_desktop():
     assert "creator's window station and desktop" in INHERITED_DESKTOP_REFUSED
 
 
+def _private_station_fakes(monkeypatch, desktop_made=True):
+    """A platform whose API records the private station's calls."""
+    from nornyx_forge import executor_windows_launch as module  # noqa: PLC0415
+
+    calls = []
+
+    def record(made, *call):
+        calls.append(call)
+        return made
+
+    monkeypatch.setattr(module, "_security_attributes", lambda w, sddl: (sddl, sddl))
+    monkeypatch.setattr(module, "_creator_logon_sid", lambda w: "S-1-5-5-0-9")
+    monkeypatch.setattr(WindowsLaunchPlatform, "_object_name",
+                        lambda self, handle: "Service-0x0-1$")
+    user32 = types.SimpleNamespace(
+        CreateWindowStationW=lambda name, flags, access, sa: record(
+            11, "station", name, flags, access, sa),
+        CreateDesktopW=lambda name, device, mode, flags, access, sa: record(
+            12 if desktop_made else 0, "desktop", name, sa),
+        SetUserObjectSecurity=lambda handle, which, descriptor: record(
+            True, "narrow", handle, which, descriptor),
+        GetProcessWindowStation=lambda: 7,
+        SetProcessWindowStation=lambda handle: record(True, "in station", handle),
+        CloseDesktop=lambda handle: record(True, "close desktop", handle),
+        CloseWindowStation=lambda handle: record(True, "close station", handle),
+    )
+    w = types.SimpleNamespace(
+        user32=user32, kernel=types.SimpleNamespace(LocalFree=lambda descriptor: None),
+        ctypes=types.SimpleNamespace(byref=lambda value: value, get_last_error=lambda: 5),
+        DWORD=lambda value: value, error=lambda code=None: OSError(code, "Access is denied."))
+    platform = object.__new__(WindowsLaunchPlatform)
+    platform._w = w
+    return platform, calls
+
+
+def test_a_private_station_grants_the_creator_only_until_its_desktop_is_made(monkeypatch):
+    """Making a desktop in a station is checked against the station's DACL for
+    the caller: measured on a hosted runner, with the run's logon SID alone in
+    it, the desktop step was refused. So the station is made granting the
+    creator's logon SID too, and is narrowed to the run's logon SID alone once
+    its desktop exists, before anything runs in it."""
+    platform, calls = _private_station_fakes(monkeypatch)
+    plan = types.SimpleNamespace(desktop=desktop_plan(DesktopPolicy.PRIVATE_STATION, "r1"))
+    run_only = "D:P(A;;0x37f;;;S-1-5-5-0-1)"
+    desktop = platform.open_desktop(Logon(object()), plan, "S-1-5-5-0-1")
+    assert calls == [
+        ("station", None, 1, 0x4037F, run_only + "(A;;0x4037f;;;S-1-5-5-0-9)"),
+        ("in station", 11),
+        ("desktop", "Default", "D:P(A;;0xc7;;;S-1-5-5-0-1)"),
+        ("in station", 7),
+        ("narrow", 11, 0x80000004, run_only),
+    ]
+    assert desktop.name == "Service-0x0-1$\\Default"
+
+
+def test_a_refused_desktop_step_names_its_call_and_closes_the_station(monkeypatch):
+    """The hosted run's refusal read only "Access is denied" at the desktop
+    step. A refusal now names the call, and the station is closed without
+    being narrowed for a run that will not start."""
+    platform, calls = _private_station_fakes(monkeypatch, desktop_made=False)
+    plan = types.SimpleNamespace(desktop=desktop_plan(DesktopPolicy.PRIVATE_STATION, "r1"))
+    with pytest.raises(OSError, match="CreateDesktopW: Access is denied"):
+        platform.open_desktop(Logon(object()), plan, "S-1-5-5-0-1")
+    assert [call[0] for call in calls] == ["station", "in station", "desktop", "in station",
+                                           "close station"]
+
+
 def test_the_platform_exists_only_on_windows():
     if WINDOWS:
         WindowsLaunchPlatform()

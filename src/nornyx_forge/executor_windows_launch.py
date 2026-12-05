@@ -10,16 +10,19 @@ WHAT THIS IS. `WindowsLaunchPlatform` implements the launcher's
                  with a DACL that grants the run's logon SID the plan's mask
                  and nothing else. A private station is made unnamed, and
                  Windows names it after the creator's logon session; one that
-                 exists is refused, never shared. A start under a token is
-                 refused the inherited desktop, which CreateProcessWithTokenW
-                 would widen;
+                 exists is refused, never shared. It grants the creator's
+                 logon SID too, only until its desktop is made, and is then
+                 narrowed to the run's logon SID alone. A start under a token
+                 is refused the inherited desktop, which
+                 CreateProcessWithTokenW would widen;
   job            CreateJobObjectW with the plan's limits;
   start          CreateProcessWithTokenW, suspended, with the plan's
                  environment block, working directory and desktop, and its
                  output on pipes that are drained while it runs;
   end            TerminateJobObject, TerminateProcess, and a close for every
                  handle.
-Every failure is an OSError carrying the Windows error. None of them puts a
+Every failure is an OSError carrying the Windows error; a desktop step's
+names the call that refused it. None of them puts a
 secret in its text: the password is copied into one buffer, which is wiped
 when the logon returns.
 
@@ -76,6 +79,7 @@ END_GRACE_SECONDS = 10
 #: without it, a second create in one logon session returns the first's
 #: station (measured), and two runs would share it.
 CWF_CREATE_ONLY = 0x0001
+WRITE_DAC = 0x00040000
 #: Why a start under a token is refused the inherited desktop.
 INHERITED_DESKTOP_REFUSED = (
     "a start under the run's token is refused the inherited desktop: "
@@ -211,6 +215,7 @@ def _api() -> Any:
     declare(user32.CreateDesktopW, HANDLE, LPCWSTR, LPCWSTR, c_void_p, DWORD, DWORD,
             P(SECURITY_ATTRIBUTES))
     declare(user32.CloseDesktop, BOOL, HANDLE)
+    declare(user32.SetUserObjectSecurity, BOOL, HANDLE, P(DWORD), c_void_p)
 
     def error(code: int | None = None) -> OSError:
         code = ctypes.get_last_error() if code is None else code
@@ -347,9 +352,35 @@ def check_token_command_line(command_line: str) -> None:
         raise OSError(problem)
 
 
-def grant_sddl(logon_sid: str, mask: int) -> str:
-    """A protected DACL granting `logon_sid` exactly `mask`, and no one else."""
-    return f"D:P(A;;{mask:#x};;;{logon_sid})"
+def grant_sddl(logon_sid: str, mask: int, creator_sid: str | None = None,
+               creator_mask: int = 0) -> str:
+    """A protected DACL granting `logon_sid` exactly `mask`, and no one else;
+    or, with `creator_sid`, also granting that SID `creator_mask`."""
+    sddl = f"D:P(A;;{mask:#x};;;{logon_sid})"
+    if creator_sid is not None:
+        sddl += f"(A;;{creator_mask:#x};;;{creator_sid})"
+    return sddl
+
+
+def _named(call: str, error: OSError) -> OSError:
+    """`error`, its text prefixed with the call that raised it."""
+    error.strerror = f"{call}: {error.strerror}"
+    return error
+
+
+def _creator_logon_sid(w: Any) -> str:
+    """The logon SID of this process's own token."""
+    token = w.HANDLE()
+    if not w.advapi.OpenProcessToken(w.kernel.GetCurrentProcess(), 0x0008,  # TOKEN_QUERY
+                                     w.ctypes.byref(token)):
+        raise w.error()
+    try:
+        logon_sid = token_facts_of(token).logon_sid
+    finally:
+        _close(w, token)
+    if logon_sid is None:
+        raise OSError("this process's token carries no logon SID")
+    return logon_sid
 
 
 class WindowsLaunchPlatform:
@@ -420,23 +451,31 @@ class WindowsLaunchPlatform:
         try:
             if spec.station is Station.PRIVATE:
                 assert spec.station_access is not None
+                # Making a desktop in a station is checked against the
+                # station's DACL for the caller, not against the caller's
+                # handle. So the creator's logon SID is granted the station
+                # too, with WRITE_DAC, until the desktop is made; the station
+                # is then narrowed to the run's logon SID alone, before
+                # anything runs in it. Measured on a hosted runner: with the
+                # run's logon SID alone, as the creator and as the run's
+                # logon, the desktop step was refused as access denied.
+                creator_access = spec.station_access | WRITE_DAC
                 attributes, descriptor = _security_attributes(
-                    w, grant_sddl(logon_sid, spec.station_access))
+                    w, grant_sddl(logon_sid, spec.station_access,
+                                  _creator_logon_sid(w), creator_access))
                 try:
                     # Unnamed: a station cannot be made under a chosen name.
                     # Windows names it after the creator's logon session, and
                     # CWF_CREATE_ONLY refuses one that exists rather than
-                    # share it. Made as the run's logon instead, it is refused
-                    # (measured: access denied to a batch logon). Its DACL is
-                    # the run's logon SID alone; the creator keeps its handle,
-                    # with WINSTA_ALL_ACCESS, until the run is torn down.
+                    # share it. The creator keeps its handle until the run is
+                    # torn down.
                     held.station = w.user32.CreateWindowStationW(
-                        None, CWF_CREATE_ONLY, 0x37F, w.ctypes.byref(attributes))
+                        None, CWF_CREATE_ONLY, creator_access, w.ctypes.byref(attributes))
                     code = w.ctypes.get_last_error()
                 finally:
                     w.kernel.LocalFree(descriptor)
                 if not held.station:
-                    raise w.error(code)
+                    raise _named("CreateWindowStationW", w.error(code))
                 held.close_station = True
                 station_name = self._object_name(held.station)
             else:
@@ -444,7 +483,7 @@ class WindowsLaunchPlatform:
                 held.station = w.user32.OpenWindowStationW(INTERACTIVE_STATION, False,
                                                            0x02000000)
                 if not held.station:
-                    raise w.error()
+                    raise _named("OpenWindowStationW", w.error())
                 held.close_station = True
                 station_name = INTERACTIVE_STATION
             assert spec.desktop_name is not None and spec.desktop_access is not None
@@ -456,6 +495,8 @@ class WindowsLaunchPlatform:
                     w.ctypes.byref(attributes)))
             finally:
                 w.kernel.LocalFree(descriptor)
+            if spec.station is Station.PRIVATE:
+                self._narrow(held.station, grant_sddl(logon_sid, spec.station_access))
             held.name = f"{station_name}\\{spec.desktop_name}"
             return held
         except BaseException:
@@ -465,27 +506,41 @@ class WindowsLaunchPlatform:
                 pass  # the error being raised is the one to report
             raise
 
+    def _narrow(self, station: Any, sddl: str) -> None:
+        """Replace the station's DACL with the protected one `sddl` names."""
+        w = self._w
+        attributes, descriptor = _security_attributes(w, sddl)
+        del attributes
+        try:
+            # DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
+            which = w.DWORD(0x00000004 | 0x80000000)
+            if not w.user32.SetUserObjectSecurity(station, w.ctypes.byref(which), descriptor):
+                raise _named("SetUserObjectSecurity", w.error())
+        finally:
+            w.kernel.LocalFree(descriptor)
+
     def _object_name(self, handle: Any) -> str:
         w = self._w
         name, needed = w.ctypes.create_unicode_buffer(256), w.DWORD()
         if not w.user32.GetUserObjectInformationW(handle, 2, name, w.ctypes.sizeof(name),
                                                   w.ctypes.byref(needed)):  # UOI_NAME
-            raise w.error()
+            raise _named("GetUserObjectInformationW", w.error())
         return name.value
 
     def _in_station(self, station: Any, make: Any) -> Any:
         w = self._w
         previous = w.user32.GetProcessWindowStation()
         if not previous or not w.user32.SetProcessWindowStation(station):
-            raise w.error()
+            raise _named("SetProcessWindowStation", w.error())
         try:
             made = make()
             code = w.ctypes.get_last_error()
         finally:
             if not w.user32.SetProcessWindowStation(previous):
-                raise w.error()  # this process is left in the run's station
+                # this process is left in the run's station
+                raise _named("SetProcessWindowStation", w.error())
         if not made:
-            raise w.error(code)
+            raise _named("CreateDesktopW", w.error(code))
         return made
 
     def close_desktop(self, desktop: Desktop) -> None:
