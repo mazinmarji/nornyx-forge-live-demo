@@ -195,7 +195,7 @@ def test_a_private_station_grants_the_creator_only_until_its_desktop_is_made(mon
     its desktop exists, before anything runs in it."""
     platform, calls = _private_station_fakes(monkeypatch)
     plan = types.SimpleNamespace(desktop=desktop_plan(DesktopPolicy.PRIVATE_STATION, "r1"))
-    run_only = "D:P(A;;0x37f;;;S-1-5-5-0-1)"
+    run_only = "D:P(A;;0x2037f;;;S-1-5-5-0-1)"
     desktop = platform.open_desktop(Logon(object()), plan, "S-1-5-5-0-1")
     assert calls == [
         ("station", None, 1, 0x6037F, run_only + "(A;;0x6037f;;;S-1-5-5-0-9)"),
@@ -644,10 +644,12 @@ def test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing(tmp_path, reco
     cell's token and process, and of this process (a station or desktop is
     named within one session); and a sweep of the private station under
     wider station grants than the plan's. Measured on a hosted runner: as
-    the temporary account, the stub started in its private station and in
-    the interactive station, and failed in both to load user32 (through
-    `import _ctypes`), while the same station ran it as this process's own
-    user. Each sweep cell must still tear down completely."""
+    the temporary account, in the creator's own session, the stub failed
+    to initialise user32 (through `import _ctypes`) in a private station
+    granting 0x37f, and ran in one granting READ_CONTROL as well; the plan
+    now grants that. The sweep keeps the plan's grant without READ_CONTROL,
+    so the reason for it stays measured. Each sweep cell must still tear
+    down completely."""
     from nornyx_forge.executor_observer import windows_host  # noqa: PLC0415
 
     cells = {}
@@ -709,10 +711,9 @@ def test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing(tmp_path, reco
 
         for n, policy in enumerate(POLICIES):
             cells[policy] = run_cell(n, policy)
-        # WINSTA_ALL_ACCESS with READ_CONTROL, and with every standard right.
-        sweep = {f"private_station_{mask:#x}": run_cell(len(POLICIES) + i, "private_station",
-                                                         station_access=mask)
-                 for i, mask in enumerate((0x0002037F, 0x000F037F))}
+        # The plan's station grant without READ_CONTROL.
+        sweep = {"private_station_0x37f": run_cell(len(POLICIES), "private_station",
+                                                   station_access=0x037F)}
     matrix = json.dumps({"creator_station": _own_station(),
                          "creator_session": _process_session(os.getpid()),
                          "first_logon": first_logon, "cells": cells,

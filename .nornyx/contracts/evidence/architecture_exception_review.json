@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-12-05T19:02:21Z",
-  "governed_input_digest": "sha256:6bccba034decc77ed6abee7ae7e2faaddea5a5babf36372a0f3a45e8bb139d90",
+  "generated_at": "2026-12-05T19:52:39Z",
+  "governed_input_digest": "sha256:c93ad1309dfd46e60bb5b8dce3766ad933fce47c7c1e9eec7265d6a03839a10e",
   "open_exceptions": [],
   "schema": "nornyx.forge.exception_review_record.v1",
   "statement": "No architecture exceptions were requested or granted.",
-  "subject_revision": "git:b467d3cc2fa4f872efa0b9d56e8296ce89dc9c95"
+  "subject_revision": "git:21e71e3894efad6fce0739c97859b8c275b44b76"
 }

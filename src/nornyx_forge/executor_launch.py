@@ -103,8 +103,16 @@ JOB_LIMIT_FLAGS = (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
 RUN_DESKTOP_ACCESS = 0x00C7
 #: What it is granted on a station made for the run: the nine
 #: window-station-specific rights, from enumerating desktops through reading
-#: the screen. The station is the run's own; nothing else is on it.
-RUN_STATION_ACCESS = 0x037F
+#: the screen (0x37f), and READ_CONTROL. The station is the run's own; nothing
+#: else is on it. Measured on a hosted runner, as a separate account with a
+#: batch logon in the creator's own session: with 0x37f alone the process
+#: started and user32 failed to initialise ("A dynamic link library (DLL)
+#: initialization routine failed"); with READ_CONTROL added it initialised,
+#: as it did with every standard right. A process of the station's owner gets
+#: READ_CONTROL implicitly, which is why 0x37f alone ran as the creator. The
+#: desktop needs no READ_CONTROL (measured: with the owner's implicit rights
+#: cancelled, user32 initialises on a desktop granting 0xc7 alone).
+RUN_STATION_ACCESS = 0x0002037F
 
 #: The longest command line a run may have, in characters, its NUL excluded.
 #: A runner's process is started under its own token, through

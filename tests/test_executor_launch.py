@@ -228,6 +228,9 @@ def test_a_private_station_is_made_with_its_one_desktop():
         Station.PRIVATE, None, "Default")
     assert d.create_station and d.create_desktop
     assert (d.station_access, d.desktop_access) == (RUN_STATION_ACCESS, RUN_DESKTOP_ACCESS)
+    # WINSTA_ALL_ACCESS and READ_CONTROL, which a separate account's user32
+    # needs on its station (measured); no other standard right.
+    assert RUN_STATION_ACCESS == 0x037F | 0x00020000
 
 
 def test_a_per_run_desktop_changes_nothing_of_the_interactive_station():
