@@ -9291,3 +9291,48 @@ are the preflight's, the gate's and the flow's.
 
 **Serves.** One governed Codex run through Forge's own worker, started from
 the contract's plan rather than from a vector the worker composes.
+
+## A-067 One governed Codex run is a single flow whose record names the furthest state it reached, and the gate's cycle is closed on every path once it opened
+
+**The gap.** The pieces of a governed Codex run existed apart: the preflight
+report and its verification, the handoff's stage, import and static
+verification, and the Codex worker's contract path through the launch core.
+Nothing ran them in order, so nothing said what stops a run, when the gate's
+cycle is closed, or what a run's outcome may be called.
+
+**The rule now.** `gated_flow.run_gated` carries one run through seven steps,
+in order, and records each:
+- preflight: the report must be the one bound by its digest, about this
+  contract, and a pass, and the run's workspace and home must be run
+  directories of the contract, or the flow stops before anything is written;
+- stage: anything but a written stage stops the flow before the cycle;
+- open: the gate's cycle opens for that stage, bound to the stage manifest's
+  digest and the preflight report's digest, or no run is started;
+- run: the Codex worker's contract path, with the cycle's id as the run's id;
+- close: once the cycle opened, always, an interrupt included, before
+  anything is imported; a close that fails leaves the cycle open, and nothing
+  is imported;
+- import: only a run that succeeded, and only a release imported complete;
+- verify: static gates only.
+
+The record names the furthest state reached and never a better one:
+`refused`, `open_failed`, `cycle_left_open`, `run_failed`, `import_refused`,
+`static_failed` or `verified_static`.
+
+**Assumed.** That the gate's cycle acts can be named by what the flow asks of
+them -- open a cycle for a stage and return its id, close it and return the
+release and its manifest digest, and raise when either does not happen --
+before the gate's own script for them is written. The flow is built and
+tested against that protocol with a recording fake; binding it to the gate is
+separate work.
+
+**Bounds stated here.** `verified_static` is NOT an acceptance: the produced
+code's tests were not run, and issuing the produced-application manifest is
+a separate step. The flow authorizes no run, provisions nothing, decides
+nothing about how the gate opens or closes a cycle, holds no credential, and
+claims no provider is confined. The handoff's functions and the launch core
+reach it as callables its caller binds, because an application module may not
+depend on another.
+
+**Serves.** One governed Codex run as one call with honest states, rather
+than steps a caller orders by hand.
