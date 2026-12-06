@@ -1208,3 +1208,87 @@ def test_the_brd_f_005_exemption_still_describes_the_ci_workflow():
         "the workflow no longer mentions `prepare_runtime.py` at all, so this "
         "check passes vacuously and the skip reasons are unbound again"
     )
+
+
+# --------------------------------------------------------------------------
+# Spreading the suite over workers may not narrow it
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("argv, expected", [
+    ([], []),
+    (["--workers", "auto"], ["-n", "auto"]),
+    (["--workers", "4"], ["-n", "4"]),
+])
+def test_the_gate_accepts_a_worker_count_and_passes_it_to_pytest(argv, expected):
+    assert census.workers_option(argv) == expected
+
+
+@pytest.mark.parametrize("argv", [
+    ["-k", "ledger"],
+    ["tests/test_skip_gate.py"],
+    ["--workers"],
+    ["--workers", "0"],
+    ["--workers", "-1"],
+    ["--workers", "4", "-k", "ledger"],
+    ["--workers", "auto", "tests/test_skip_gate.py"],
+    ["--workers", "four"],
+])
+def test_the_gate_refuses_any_argument_that_could_narrow_the_run(argv):
+    """The census may be run on several workers; it may not be filtered.
+
+    A `-k` or a path passed through would run part of the suite, and the floors
+    would be the only thing between that and a green gate. Every spelling here
+    is refused before pytest starts.
+    """
+    with pytest.raises(SystemExit):
+        census.workers_option(argv)
+
+
+def test_the_ci_test_job_runs_the_gate_on_workers_without_narrowing_it():
+    """The instance: what the test matrix actually runs.
+
+    The matrix spreads the census over workers, and the same command still
+    names no test, path or keyword: the whole suite, judged by the same gate.
+    """
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    test_job = workflow.split("  test:", 1)[1].split("\n  container-launch:", 1)[0]
+    runs = [line.strip() for line in test_job.splitlines()
+            if "check_test_coverage.py" in line and not line.strip().startswith("#")]
+    assert runs == ["run: python scripts/check_test_coverage.py --workers auto"], runs
+
+
+def test_the_gate_and_the_suite_partition_on_the_same_marker():
+    """The gate selects by a marker the suite's conftest applies; one name."""
+    import conftest  # noqa: PLC0415
+
+    assert conftest.TREE_WRITER_MARKER == census.TREE_WRITER_MARKER
+
+
+def test_on_workers_the_census_is_two_disjoint_parts_of_one_suite(tmp_path: Path):
+    """The marker and its negation, so every test is in exactly one part; the
+    checkout writers alone and without workers."""
+    serial = census.phases([], tmp_path)
+    assert [command[4:] for command, _ in serial] == [[f"--junitxml={tmp_path / 'report.xml'}"]]
+
+    first, second = census.phases(["-n", "auto"], tmp_path)
+    assert first[0][4:] == ["-n", "auto", "-m", f"not {census.TREE_WRITER_MARKER}",
+                            f"--junitxml={tmp_path / 'parallel.xml'}"]
+    assert second[0][4:] == ["-m", census.TREE_WRITER_MARKER,
+                             f"--junitxml={tmp_path / 'serial.xml'}"]
+
+
+def test_parts_that_overlap_are_refused_not_merged(tmp_path: Path):
+    """A test in both parts ran twice and would be counted twice."""
+    def report(name: str, *cases: str) -> Path:
+        path = tmp_path / name
+        body = "".join(f'<testcase classname="tests.test_x" name="{case}"/>' for case in cases)
+        path.write_text(f'<testsuites><testsuite name="pytest">{body}</testsuite></testsuites>',
+                        encoding="utf-8")
+        return path
+
+    merged = tmp_path / "merged.xml"
+    assert census.merge_reports([report("a.xml", "t1", "t2"), report("b.xml", "t3")], merged) == []
+    assert census.classify(merged)[0] == 3
+    assert census.merge_reports(
+        [report("c.xml", "t1", "t2"), report("d.xml", "t2")], merged) == ["tests.test_x::t2"]

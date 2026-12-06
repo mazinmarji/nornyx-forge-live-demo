@@ -65,6 +65,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          # pip's download cache, keyed on pyproject.toml. It saves the
+          # download, not the install: pip still resolves and installs every
+          # package, so what is installed is what pyproject.toml asks for.
+          cache: pip
+          cache-dependency-path: pyproject.toml
       # The demo extra carries nornyx. Installing only [dev] left every
       # @needs_nornyx test skipping, so a green CI run proved 139 of 202 tests
       # and none of the governance tooling. The job reported success over the
@@ -72,7 +77,12 @@ jobs:
       - run: python -m pip install -e '.[demo,dev]'
       - run: python scripts/validate_repository.py
       - name: Tests, with no unexpected skips
-        run: python scripts/check_test_coverage.py
+        # ON WORKERS, NOT NARROWED. `--workers auto` spreads the same whole
+        # suite over one pytest-xdist worker per CPU; the gate refuses any
+        # argument that could select tests, and judges the merged report
+        # exactly as it judges a serial one. Serial and parallel runs of one
+        # commit were compared case by case before this changed.
+        run: python scripts/check_test_coverage.py --workers auto
       - run: python -m compileall -q src scripts
 
   # A real build and a real launch on a host with a real Docker daemon. The
@@ -86,6 +96,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - run: python -m pip install -e '.[dev]'
 
       - name: Build the image and start the application
@@ -132,6 +144,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - run: python -m pip install -e '.[demo,dev]'
 
       - name: Control contract validates
@@ -192,6 +206,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - run: python -m pip install -e '.[demo,dev]'
 
       # NOTE: this detects the APPROVAL only. A contract set that validates
@@ -444,6 +460,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - run: python -m pip install -e '.[demo,dev]'
 
       # `tests/test_provider_execution.py` is here because the CHANGELOG said

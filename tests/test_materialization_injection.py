@@ -151,23 +151,32 @@ def _contracts_digest(work: Path) -> dict[str, str]:
     }
 
 
+#: The crafted expiries, each with its label.
+_CRAFTED_EXPIRIES = [
+    ("quotes and newlines", QUOTE_AND_NEWLINES),
+    ("forged yaml record", FORGED_YAML_RECORD),
+    ("unicode line separator", "2026-08-05T00:00:00Z\u2028expires_at: 2099-01-01T00:00:00Z"),
+    ("paragraph separator", "2026-08-05T00:00:00Z\u2029x"),
+    ("bidi override", "2026-08-05T00:00:00Z\u202e"),
+    ("right-to-left isolate", "2026-08-05T00:00:00Z\u2067"),
+    ("zero width space", "2026-08-05\u200bT00:00:00Z"),
+    ("byte order mark", "2026-08-05T00:00:00Z\ufeff"),
+    ("malformed timestamp", "not-a-timestamp"),
+    ("naive timestamp", "2026-08-05T00:00:00"),
+    ("expiry before issue", "2026-08-01T00:00:00Z"),
+    ("window longer than P7D", _TOO_LONG),
+]
+
+
 @needs_nornyx
 @pytest.mark.parametrize(
     ("label", "expires"),
-    [
-        ("quotes and newlines", QUOTE_AND_NEWLINES),
-        ("forged yaml record", FORGED_YAML_RECORD),
-        ("unicode line separator", "2026-08-05T00:00:00Z\u2028expires_at: 2099-01-01T00:00:00Z"),
-        ("paragraph separator", "2026-08-05T00:00:00Z\u2029x"),
-        ("bidi override", "2026-08-05T00:00:00Z\u202e"),
-        ("right-to-left isolate", "2026-08-05T00:00:00Z\u2067"),
-        ("zero width space", "2026-08-05\u200bT00:00:00Z"),
-        ("byte order mark", "2026-08-05T00:00:00Z\ufeff"),
-        ("malformed timestamp", "not-a-timestamp"),
-        ("naive timestamp", "2026-08-05T00:00:00"),
-        ("expiry before issue", "2026-08-01T00:00:00Z"),
-        ("window longer than P7D", _TOO_LONG),
-    ],
+    _CRAFTED_EXPIRIES,
+    # NAMED BY LABEL ALONE. The default id carries the value, and
+    # `_TOO_LONG` is read from the clock, so two collections a second apart
+    # named that case differently -- and pytest-xdist refuses a run whose
+    # workers collected different tests.
+    ids=[label for label, _ in _CRAFTED_EXPIRIES],
 )
 def test_a_crafted_expiry_never_reaches_a_contract(label: str, expires: str, tmp_path: Path):
     work = _workspace(tmp_path)

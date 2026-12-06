@@ -1491,8 +1491,9 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     "tests/test_evaluation_time.py": 15,
     "tests/test_execution_semantics.py": 10,
     # 43 collected after the PR-16 executor-control identities were added,
-    # floor at band(43) = 39.
-    "tests/test_skip_gate.py": 39,
+    # floor at band(43) = 39; 58 after the `--workers` option, its
+    # refusals and the partition, floor at band(58) = 53.
+    "tests/test_skip_gate.py": 53,
     "tests/test_documented_claims.py": 144,
     "tests/test_claim_surface_boundary.py": 8,
     "tests/test_process_execution_spellings.py": 22,
@@ -3102,14 +3103,24 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # collects 712 -> 714, and the slack the bands grant 720 -> 722. NO SKIP IS
 # ADDED: the tests drive the launch core with a recording platform.
 #
+# THE CENSUS RUNS ON WORKERS, measured from a fresh collection of this tree:
+# tests/test_skip_gate.py grows 43 -> 58 (the `--workers` option accepted in
+# its two spellings and refused in every form that could narrow the run, the
+# test matrix's command read back, the shared partition marker, the two
+# disjoint parts and the refusal of overlapping ones), floor band(58) = 53.
+# 8049 collect across 166 modules; the module-floor sum rises by 14 to 7326
+# and the aggregate follows to 7334, keeping the same 8 above it; band(n)
+# 7231 -> 7245, the room below what collects 714 -> 715, and the slack the
+# bands grant 722 -> 723. NO SKIP IS ADDED.
+#
 # (rows below):
 #
-#     collected across tests/     8034   (166 modules)
-#     sum of the module floors    7312
-#     band(8034) = ceil(0.9*n)    7231
-#     MINIMUM_COLLECTED           7320
+#     collected across tests/     8049   (166 modules)
+#     sum of the module floors    7326
+#     band(8049) = ceil(0.9*n)    7245
+#     MINIMUM_COLLECTED           7334
 #     above the module sum          8
-#     below what collects         714
+#     below what collects         715
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3331,7 +3342,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 722 in total, and the aggregate refuses
+# per-module bands already grant 723 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3600,7 +3611,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7320
+MINIMUM_COLLECTED = 7334
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
@@ -4228,28 +4239,117 @@ def evaluate(report: Path, pytest_returncode: int) -> int:
     return pytest_returncode
 
 
-def main() -> int:
+def workers_option(argv: list[str]) -> list[str]:
+    """The pytest arguments for `--workers N|auto`, and nothing else.
+
+    The suite may be spread over worker processes; it may not be FILTERED from
+    here. Accepting arbitrary pytest arguments would let a `-k` or a path
+    narrow the run, and the floors would be the only thing standing between
+    that and a green gate. So exactly one option is accepted, and its value is
+    a worker count.
+    """
+    if not argv:
+        return []
+    if len(argv) != 2 or argv[0] != "--workers":
+        raise SystemExit("usage: check_test_coverage.py [--workers N|auto]")
+    value = argv[1]
+    if value != "auto" and not (value.isdigit() and int(value) >= 1):
+        raise SystemExit(f"--workers takes a positive count or auto, not {value!r}")
+    return ["-n", value]
+
+
+#: The marker `tests/conftest.py` puts on every test of a module that writes
+#: the real checkout. Those run in a phase of their own, one at a time, with
+#: nothing else running: a test that edits a contract in place and restores it
+#: is sound only while no other test reads that contract meanwhile.
+TREE_WRITER_MARKER = "writes_the_checkout"
+
+
+def phases(workers: list[str], scratch: Path) -> list[tuple[list[str], Path]]:
+    """The pytest runs the census is made of, each with its own report.
+
+    Serial: one run of the whole suite. On workers: the same suite in two
+    disjoint parts -- every test not marked as writing the checkout, on the
+    workers; then every test that is, alone and in order. Both parts select
+    by the one marker and its negation, so together they are the suite: a
+    test is in exactly one of them, and the merged report is judged by the
+    same census as a serial one.
+    """
+    base = [sys.executable, "-m", "pytest", "-q"]
+    if not workers:
+        report = scratch / "report.xml"
+        return [([*base, f"--junitxml={report}"], report)]
+    parallel, serial = scratch / "parallel.xml", scratch / "serial.xml"
+    return [
+        ([*base, *workers, "-m", f"not {TREE_WRITER_MARKER}",
+          f"--junitxml={parallel}"], parallel),
+        ([*base, "-m", TREE_WRITER_MARKER, f"--junitxml={serial}"], serial),
+    ]
+
+
+def merge_reports(reports: list[Path], merged: Path) -> list[str]:
+    """One report holding every testcase of `reports`; returns duplicates.
+
+    A testcase identity appearing in two parts means the parts overlapped, so
+    one test ran twice and the census would count it twice. That is refused
+    by the caller, not merged over.
+    """
+    root = ET.Element("testsuites")
+    seen: set[tuple[str, str]] = set()
+    duplicates: list[str] = []
+    for report in reports:
+        for suite in ET.parse(report).getroot().iter("testsuite"):
+            for case in suite.iter("testcase"):
+                identity = (case.get("classname") or "", case.get("name") or "")
+                if identity in seen:
+                    duplicates.append("::".join(identity))
+                seen.add(identity)
+            root.append(suite)
+    ET.ElementTree(root).write(merged, encoding="utf-8", xml_declaration=True)
+    return duplicates
+
+
+def main(argv: list[str] | None = None) -> int:
+    workers = workers_option(sys.argv[1:] if argv is None else argv)
     with tempfile.TemporaryDirectory() as scratch:
-        report = Path(scratch) / "report.xml"
-        completed = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", f"--junitxml={report}"],
-            cwd=ROOT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            # BOUNDED. The census spawns the whole suite; an unbounded child
-            # here means the gate itself can hang, and a gate that never
-            # returns is indistinguishable from one nobody ran.
-            timeout=14400,
-        )
-        if not report.exists():
-            print("pytest produced no report; treating as failure")
-            return completed.returncode or 1
+        returncodes: list[int] = []
+        reports: list[Path] = []
+        for command, report in phases(workers, Path(scratch)):
+            completed = subprocess.run(
+                command,
+                cwd=ROOT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                # BOUNDED. The census spawns the whole suite; an unbounded child
+                # here means the gate itself can hang, and a gate that never
+                # returns is indistinguishable from one nobody ran.
+                timeout=14400,
+            )
+            if not report.exists():
+                print("pytest produced no report; treating as failure")
+                return completed.returncode or 1
+            returncodes.append(completed.returncode)
+            reports.append(report)
+
+        if len(reports) == 1:
+            report = reports[0]
+        else:
+            report = Path(scratch) / "report.xml"
+            duplicates = merge_reports(reports, report)
+            if duplicates:
+                print("These test cases ran in more than one part of the census:")
+                for entry in duplicates:
+                    print(f"  {entry}")
+                print(NEWLINE + "GATE: FAIL - the parts overlapped")
+                return 1
+        # The first non-zero exit, so a failure in either part fails the gate.
+        returncode = next((code for code in returncodes if code != 0), 0)
 
         # One implementation of the verdict, exercised by tests. Keeping a copy
         # here would mean the tested path and the run path could disagree, which
         # is the defect this whole gate exists to notice.
-        return evaluate(report, completed.returncode)
+        return evaluate(report, returncode)
 
 
 if __name__ == "__main__":
