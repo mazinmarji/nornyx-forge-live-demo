@@ -861,11 +861,22 @@ def test_the_provider_gate_is_declared_where_the_entry_says_and_the_workers_impo
         "id": "module.provider_gate", "name": "nornyx_forge.provider_gate",
         "component": "component.provider_gate", "layer": "layer.adapter",
         "depends_on": ["module.shared_models"]}
+    # The Codex worker's contract path adds the three executor domain modules
+    # it plans and reads launch records with -- and not the launcher, which is
+    # an application module a caller supplies as `start`.
+    contract_path = {"component.codex_worker": ["component.executor_codex",
+                                                "component.executor_contract",
+                                                "component.executor_launch"],
+                     "module.codex_worker": ["module.executor_codex",
+                                             "module.executor_contract",
+                                             "module.executor_launch"]}
     for component, module in (("component.worker_adapter", "module.worker_adapter"),
                               ("component.codex_worker", "module.codex_worker")):
-        assert components[component]["depends_on"] == ["component.shared_kernel",
-                                                       "component.provider_gate"]
-        assert modules[module]["depends_on"] == ["module.shared_models", "module.provider_gate"]
+        assert components[component]["depends_on"] == [
+            "component.shared_kernel", "component.provider_gate",
+            *contract_path.get(component, [])]
+        assert modules[module]["depends_on"] == [
+            "module.shared_models", "module.provider_gate", *contract_path.get(module, [])]
     dependents = sorted(item["id"] for item in architecture["modules"]
                         if "module.provider_gate" in item.get("depends_on", []))
     assert dependents == ["module.codex_worker", "module.gate_handoff", "module.worker_adapter"]

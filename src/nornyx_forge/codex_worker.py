@@ -113,6 +113,38 @@ to None, and with None nothing below changes. With a
 executable and workspace checks, and hands it to
 `provider_gate.launch_through_gate` instead of starting it. A gate run is
 never reported as a successful worker run.
+
+THE CONTRACT PATH IS OPT-IN TOO. With a `ContractLaunch`, the worker does not
+build the vector above and does not start anything itself. It composes the
+same prompt and chooses the same sandbox mode, asks `executor_codex.plan_codex`
+for the run's plan under the executor contract -- the contract's image, its
+run workspace as `--cd` and as the working directory, its run home as
+`CODEX_HOME`, exactly the contract's environment, the elevated sandbox named
+on the command line -- and hands that plan to `executor_launcher.launch` with
+the run's platform and runner. Forge's own workspace is never named:
+
+  * the `workspace` the worker is called with must BE the contract's run
+    workspace, compared as a Windows path, or the run is refused before any
+    process exists. Putting Forge's inputs into that workspace, and taking
+    what the run made out of it, are the flow's, not the worker's;
+  * a plan the contract refuses, a prompt past the launch core's
+    command-line bound among its reasons, is reported with every reason, in
+    the `error` class, before any process exists. The prompt is never
+    shortened;
+  * a token the plan refuses is reported in the same class; a launch step
+    that failed, an incomplete teardown, output the launch core withheld
+    because it held a secret of the run, and output past the capture bound
+    are reported as `LAUNCH_INCOMPLETE_RETURNCODE`, never as success;
+  * a timeout is 124 and an exit is its exit code, with the same strict
+    decoding, delimiter and session parsing as the direct path. A run is
+    successful only when Codex exited 0, its output was kept whole and
+    decoded, and teardown completed.
+
+The result carries the launch core's record as `launch_record`. Nothing on
+this path holds the runner's password beyond the `ContractLaunch` it came
+in, and the record withholds it. That the host matches the contract, that
+the run is authorized, and what the run may write are not this module's:
+they are the preflight's, the gate's and the flow's.
 """
 
 from __future__ import annotations
@@ -123,10 +155,42 @@ import json
 import os
 import shutil
 import subprocess
-from pathlib import Path
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path, PureWindowsPath
+from typing import Any
 
+from .executor_codex import plan_codex
+from .executor_contract import ExecutorContract
+from .executor_launch import MAX_CAPTURE_BYTES, LaunchPlan, LaunchRefused, Secret
 from .models import WorkerResult
 from .provider_gate import GateLaunch, launch_through_gate
+
+#: Returned when a run under an executor contract started its way through the
+#: launch core and did not end whole: a launch step failed, teardown was
+#: incomplete, or the output was withheld or cut at the capture bound. Not 0,
+#: 124 or 127, so `classify_result` reads it as `error`; distinct from the
+#: refusal's 2 and the gate's 3.
+LAUNCH_INCOMPLETE_RETURNCODE = 4
+
+
+@dataclass(frozen=True)
+class ContractLaunch:
+    """One Codex run under an executor contract. Object ids name the
+    contract's objects. `start` carries a plan out and returns the launch
+    core's record: the caller binds `executor_launcher.launch` to the run's
+    platform and the runner's logon, so the runner's password never reaches
+    the worker, and this adapter imports nothing of the launch core."""
+
+    contract: ExecutorContract
+    run_id: str
+    runner: str
+    image: str
+    workspace: str
+    home: str
+    environment: Mapping[str, str | Secret]
+    start: Callable[[LaunchPlan], Any]
+    bootstrap: str | None = None
 
 
 def _provider_env() -> dict[str, str]:
@@ -145,11 +209,20 @@ def _provider_env() -> dict[str, str]:
 class CodexWorker:
     """Bounded bridge to an authenticated local Codex CLI installation."""
 
-    def __init__(self, executable: str = "codex", launch: GateLaunch | None = None) -> None:
+    def __init__(self, executable: str = "codex",
+                 launch: GateLaunch | ContractLaunch | None = None) -> None:
         self.executable = executable
         self.launch = launch
 
     def available(self) -> bool:
+        if isinstance(self.launch, ContractLaunch):
+            # Under a contract the provider is the contract's image, not a
+            # name on PATH: available when the contract names that image
+            # and a file is at its path. `os.path.isfile` answers False,
+            # never raises, for a path holding a NUL.
+            image = next((o for o in self.launch.contract.objects
+                          if o.id == self.launch.image), None)
+            return image is not None and os.path.isfile(image.path)
         # ON WINDOWS `shutil.which` raises `ValueError: embedded null
         # character` for a bare name carrying a NUL (measured on CPython
         # 3.12; a NUL inside a path WITH a directory part returns None
@@ -173,6 +246,11 @@ class CodexWorker:
         timeout_seconds: int = 900,
     ) -> WorkerResult:
         del max_turns  # no Codex CLI equivalent; the enforced bound is the timeout
+        if isinstance(self.launch, ContractLaunch):
+            return _run_under_contract(
+                self.launch, role=role, goal=goal, workspace=workspace,
+                prompt=_prompt(role, goal, allowed_tools), sandbox=_sandbox(allowed_tools),
+                timeout_seconds=timeout_seconds)
         if not self.available():
             return WorkerResult(
                 role,
@@ -205,21 +283,8 @@ class CodexWorker:
                 ),
                 returncode=MALFORMED_INVOCATION_RETURNCODE,
             )
-        prompt = (
-            f"You are the {role} worker in Nornyx Forge. Execute only this bounded goal:\n"
-            f"{goal}\n\n"
-            "Read the repository instructions and the relevant Nornyx contracts. "
-            "Do not weaken gates, do not claim human approval, and do not perform "
-            f"production operations. Intended tools: {', '.join(allowed_tools)}. "
-            "Return a concise JSON-compatible result with changed files, checks, "
-            "findings, assumptions, and limitations."
-        )
-        read_only_tools = {"Read", "Glob", "Grep"}
-        sandbox = (
-            "read-only"
-            if set(allowed_tools).issubset(read_only_tools)
-            else "workspace-write"
-        )
+        prompt = _prompt(role, goal, allowed_tools)
+        sandbox = _sandbox(allowed_tools)
         command = (
             self.executable,
             "exec",
@@ -422,6 +487,116 @@ class CodexWorker:
             command=command,
             returncode=result.returncode,
         )
+
+
+def _prompt(role: str, goal: str, allowed_tools: tuple[str, ...]) -> str:
+    """The one prompt both paths hand Codex, as its last argument."""
+    return (
+        f"You are the {role} worker in Nornyx Forge. Execute only this bounded goal:\n"
+        f"{goal}\n\n"
+        "Read the repository instructions and the relevant Nornyx contracts. "
+        "Do not weaken gates, do not claim human approval, and do not perform "
+        f"production operations. Intended tools: {', '.join(allowed_tools)}. "
+        "Return a concise JSON-compatible result with changed files, checks, "
+        "findings, assumptions, and limitations."
+    )
+
+
+#: The tools a run may name and still be given the read-only sandbox.
+_READ_ONLY_TOOLS = frozenset({"Read", "Glob", "Grep"})
+
+
+def _sandbox(allowed_tools: tuple[str, ...]) -> str:
+    """`read-only` when every tool named only reads, else `workspace-write`."""
+    return "read-only" if set(allowed_tools) <= _READ_ONLY_TOOLS else "workspace-write"
+
+
+def _run_under_contract(spec: ContractLaunch, *, role: str, goal: str, workspace: Path,
+                        prompt: str, sandbox: str, timeout_seconds: int) -> WorkerResult:
+    """One run planned by `plan_codex` and carried out by the launch core,
+    reported as a WorkerResult. See the module docstring's contract path."""
+
+    def result(success: bool, output: str, returncode: int, command: tuple[str, ...] = (),
+               record: dict | None = None, session_id: str | None = None) -> WorkerResult:
+        return WorkerResult(role=role, goal=goal, success=success, output=output,
+                            session_id=session_id, command=command, returncode=returncode,
+                            launch_record=record)
+
+    refused = "Codex worker contract launch refused before any process started: "
+    try:
+        plan = plan_codex(spec.contract, run_id=spec.run_id, runner=spec.runner,
+                          image=spec.image, bootstrap=spec.bootstrap,
+                          workspace=spec.workspace, home=spec.home, sandbox=sandbox,
+                          prompt=prompt, environment=spec.environment,
+                          timeout_seconds=timeout_seconds)
+    except LaunchRefused as exc:
+        return result(False, refused + "; ".join(exc.problems),
+                      MALFORMED_INVOCATION_RETURNCODE)
+    command = (plan.executable, *plan.arguments)
+    if PureWindowsPath(str(workspace)) != PureWindowsPath(plan.working_directory):
+        return result(False, refused + f"the worker's workspace {workspace} is not the "
+                      f"contract's run workspace {plan.working_directory}",
+                      MALFORMED_INVOCATION_RETURNCODE, command)
+
+    # The launch core's record, read by its documented fields: `outcome` is
+    # its Outcome, whose values are "exited", "timed_out", "refused" and
+    # "failed"; `stdout` and `stderr` are the captured bytes, or None when
+    # withheld or never collected.
+    record = spec.start(plan)
+    document = record.as_document()
+    outcome = record.outcome.value
+    whole = record.teardown_complete
+    teardown = "" if whole else (" Teardown was incomplete: " + "; ".join(
+        f"{s.name}: {s.error}" for s in record.teardown if not s.ok) + ".")
+
+    if outcome == "failed":
+        failed = next((s for s in record.steps if not s.ok), None)
+        where = (f"at step {failed.name}: {failed.error}" if failed is not None
+                 else "with no failed step recorded")
+        return result(False, f"Codex worker contract launch failed {where}.{teardown}",
+                      LAUNCH_INCOMPLETE_RETURNCODE, command, document)
+    if outcome == "refused":
+        return result(False, refused + "the runner's token was refused: "
+                      + "; ".join(record.problems) + "." + teardown,
+                      MALFORMED_INVOCATION_RETURNCODE if whole else LAUNCH_INCOMPLETE_RETURNCODE,
+                      command, document)
+    if record.disclosed:
+        return result(False, "Codex worker contract launch withheld the run's output whole: "
+                      "it held the run's secret " + ", ".join(record.disclosed) + "."
+                      + teardown, LAUNCH_INCOMPLETE_RETURNCODE, command, document)
+
+    stdout, out_problem = _decode(record.stdout, "stdout")
+    stderr, err_problem = _decode(record.stderr, "stderr")
+    problems = [p for p in (out_problem, err_problem) if p]
+    fingerprints = "".join(
+        f" {problem} {_fingerprint(stream, raw)}"
+        for stream, raw, problem in (("stdout", record.stdout, out_problem),
+                                     ("stderr", record.stderr, err_problem))
+        if problem)
+    readable = stdout + stderr
+    tail = f"\n{PROVIDER_TEXT_DELIMITER}\n{readable}" if readable else ""
+
+    if outcome == "timed_out":
+        return result(False, f"Codex worker timed out after {timeout_seconds}s; the launch "
+                      f"core ended its job.{teardown}{fingerprints}" + tail, 124,
+                      command, document)
+    exit_code = record.exit_code if record.exit_code is not None else LAUNCH_INCOMPLETE_RETURNCODE
+    if record.output_truncated:
+        return result(False, f"Codex worker output passed the capture bound of "
+                      f"{MAX_CAPTURE_BYTES} bytes and was cut, so the run is not reported "
+                      f"as successful. Codex exited {exit_code}.{teardown}{fingerprints}"
+                      + tail, LAUNCH_INCOMPLETE_RETURNCODE, command, document)
+    if not whole:
+        return result(False, f"Codex exited {exit_code}, but the run did not end whole."
+                      f"{teardown}{fingerprints}" + tail, LAUNCH_INCOMPLETE_RETURNCODE,
+                      command, document)
+    if problems:
+        return result(False, "Codex worker output failed UTF-8 integrity and was NOT "
+                      "decoded with replacement: " + "; ".join(problems)
+                      + f". Process exited {exit_code}." + fingerprints + tail,
+                      exit_code, command, document)
+    return result(exit_code == 0, stdout.strip() or stderr.strip(), exit_code, command,
+                  document, session_id=_session_from_jsonl(stdout))
 
 
 def _decode(raw: bytes | None, stream: str) -> tuple[str, str | None]:
