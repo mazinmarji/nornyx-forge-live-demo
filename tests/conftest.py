@@ -320,23 +320,61 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(getattr(pytest.mark, TREE_WRITER_MARKER))
 
 
-def _changed_in_checkout(since_ns: int) -> list:
+BYTE_CODE_CACHE = "__pycache__"
+
+
+def _walk(root: Path):
+    """The checkout as the guard reads it: each directory with the entries it
+    judges. Left out: git's object store and index, which git's own locking
+    serialises and which `git status` refreshes opportunistically, and
+    byte-code caches, which Python writes atomically under any number of
+    processes."""
+    import os  # noqa: PLC0415
+
+    for here, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d != BYTE_CODE_CACHE
+                   and not (here == str(root / ".git") and d == "objects")]
+        if here == str(root / ".git"):
+            files = [f for f in files if f not in ("index", "index.lock")]
+        yield here, dirs, files
+
+
+def _listings(root: Path) -> dict:
+    """Each directory's judged entries, as `_walk` reads them."""
+    return {here: frozenset(dirs) | frozenset(files) for here, dirs, files in _walk(root)}
+
+
+def _cache_only(here: str, entries: frozenset, since_ns: int, listings) -> bool:
+    """Whether a directory's new time is explained by its byte-code cache
+    alone: its judged entries are the ones it had when the worker started,
+    and its cache was written since. Creating `__pycache__` changes its
+    parent's time, and the cache itself is left out, so without this a test
+    that only imported a package would read as writing it."""
+    import os  # noqa: PLC0415
+
+    if listings is None or listings.get(here) != entries:
+        return False
+    try:
+        return os.stat(os.path.join(here, BYTE_CODE_CACHE)).st_mtime_ns >= since_ns
+    except FileNotFoundError:
+        return False
+
+
+def _changed_in_checkout(since_ns: int, root: Path = ROOT, listings=None) -> list:
     """Paths in the checkout changed at or after `since_ns`.
 
-    A deletion or rename shows on its parent directory. Left out: git's object
-    store and index, which git's own locking serialises and which `git status`
-    refreshes opportunistically, and byte-code caches, which Python writes
-    atomically under any number of processes.
+    A deletion or rename shows on its parent directory, so a directory whose
+    time changed counts, unless `listings` (the directories' entries when the
+    worker started) shows the same entries and the change is its byte-code
+    cache's (`_cache_only`). A directory that did not exist then always counts.
     """
     import os  # noqa: PLC0415
 
     changed = []
-    for here, dirs, files in os.walk(ROOT):
-        dirs[:] = [d for d in dirs if d != "__pycache__"
-                   and not (here == str(ROOT / ".git") and d == "objects")]
-        if here == str(ROOT / ".git"):
-            files = [f for f in files if f not in ("index", "index.lock")]
-        elif os.stat(here).st_mtime_ns >= since_ns:
+    for here, dirs, files in _walk(root):
+        if (here != str(root / ".git") and os.stat(here).st_mtime_ns >= since_ns
+                and not _cache_only(here, frozenset(dirs) | frozenset(files),
+                                    since_ns, listings)):
             changed.append(here)
         for name in files:
             path = os.path.join(here, name)
@@ -346,6 +384,11 @@ def _changed_in_checkout(since_ns: int) -> list:
             except FileNotFoundError:
                 changed.append(path)
     return changed
+
+
+#: The checkout's directories and their entries when this worker began its
+#: first test; `_cache_only` compares against it.
+_WORKER_LISTINGS: dict = {}
 
 
 @pytest.fixture(autouse=True)
@@ -365,9 +408,11 @@ def _workers_leave_the_checkout_alone(request):
     if not os.environ.get("PYTEST_XDIST_WORKER"):
         yield
         return
+    if not _WORKER_LISTINGS:
+        _WORKER_LISTINGS.update(_listings(ROOT))
     since = time.time_ns() - 2_000_000
     yield
-    changed = _changed_in_checkout(since)
+    changed = _changed_in_checkout(since, ROOT, _WORKER_LISTINGS)
     assert not changed, (
         "this test ran on a worker and the checkout changed while it ran:" + newline
         + newline.join("  " + str(Path(p).relative_to(ROOT)) for p in changed[:20])

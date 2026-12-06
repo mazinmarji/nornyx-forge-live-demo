@@ -1265,6 +1265,73 @@ def test_the_gate_and_the_suite_partition_on_the_same_marker():
     assert conftest.TREE_WRITER_MARKER == census.TREE_WRITER_MARKER
 
 
+def _quiet_checkout(root: Path) -> tuple[Path, int]:
+    """A small checkout whose every time is an hour old, and a test's start a
+    second ago: Windows stamps files from a coarser clock than `time_ns`."""
+    import os  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    package = root / "pkg"
+    package.mkdir()
+    (package / "a.py").write_text("A = 1\n", encoding="utf-8")
+    old = time.time_ns() - 3_600_000_000_000
+    for path in (package / "a.py", package, root):
+        os.utime(path, ns=(old, old))
+    return package, time.time_ns() - 1_000_000_000
+
+
+def _touched(directory: Path) -> None:
+    """Give a directory a new time, as a POSIX file system does when an entry
+    in it is made, removed or renamed. NTFS need not do so at once, so the
+    tests set it and judge the guard's logic on any platform."""
+    import os  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    now = time.time_ns()
+    os.utime(directory, ns=(now, now))
+
+
+def test_the_worker_guard_ignores_a_byte_code_cache_created_by_an_import(tmp_path: Path):
+    """Creating `__pycache__` changes its package's time; that alone is not a
+    write to the checkout."""
+    import conftest  # noqa: PLC0415
+
+    package, since = _quiet_checkout(tmp_path)
+    listings = conftest._listings(tmp_path)
+    (package / "__pycache__").mkdir()
+    (package / "__pycache__" / "a.cpython-313.pyc").write_bytes(b"\x00")
+    _touched(package)
+    assert conftest._changed_in_checkout(since, tmp_path, listings) == []
+    # Without the worker's listings the same change is still reported, so
+    # the exemption rests on them and on nothing looser.
+    assert conftest._changed_in_checkout(since, tmp_path) == [str(package)]
+
+
+@pytest.mark.parametrize("change", ["added", "removed", "replaced"])
+def test_the_worker_guard_still_reports_an_entry_changed_beside_a_new_cache(
+        tmp_path: Path, change: str):
+    """A new cache explains a package's time only while its other entries are
+    the ones it had: an entry added, removed or renamed beside it still reads
+    as a write, including one created with an old time."""
+    import os  # noqa: PLC0415
+
+    import conftest  # noqa: PLC0415
+
+    package, since = _quiet_checkout(tmp_path)
+    listings = conftest._listings(tmp_path)
+    (package / "__pycache__").mkdir()
+    if change == "added":
+        (package / "b.py").write_text("B = 2\n", encoding="utf-8")
+        os.utime(package / "b.py", ns=(1, 1))
+    elif change == "removed":
+        (package / "a.py").unlink()
+    else:
+        (package / "a.py").rename(package / "c.py")
+        os.utime(package / "c.py", ns=(1, 1))
+    _touched(package)
+    assert str(package) in conftest._changed_in_checkout(since, tmp_path, listings)
+
+
 def test_on_workers_the_census_is_two_disjoint_parts_of_one_suite(tmp_path: Path):
     """The marker and its negation, so every test is in exactly one part; the
     checkout writers alone and without workers."""
