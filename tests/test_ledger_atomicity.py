@@ -64,6 +64,20 @@ from nornyx_forge.nornyx_runtime import (
 NOW = "2026-08-03T00:00:00Z"
 ROOT = Path(__file__).resolve().parents[1]
 
+#: The lock wait for tests that hold a lock on purpose. The ledger waits
+#: `ApprovalLedger.LOCK_WAIT_SECONDS` (30 s) for each lock, and five tests
+#: below hold one for the whole call, so each sat through the full wait.
+#: What they assert is what happens when the wait runs out, not how long it
+#: is, and a quarter of a second is ample for the uncontended calls they
+#: also make.
+SHORT_LOCK_WAIT = 0.25
+
+
+@pytest.fixture
+def short_lock_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ApprovalLedger, "LOCK_WAIT_SECONDS", SHORT_LOCK_WAIT)
+
+
 #: The kill sweep. 60 covers the whole consumption comfortably; the pre-C-4
 #: design failed at points 27-34 of 45.
 KILL_POINTS = 60
@@ -657,6 +671,26 @@ def test_a_plain_text_mark_that_is_not_a_number_still_refuses(
     assert LEDGER_CONTINUITY_UNKNOWN in reason, reason
 
 
+def test_the_ledger_waits_the_full_lock_wait_on_every_connection() -> None:
+    """The short wait is the tests' own. The product waits 30 s for a lock,
+    and every connection the ledger opens, to the ledger or its witness, takes
+    its wait from the one setting, so none gives up sooner than another."""
+    import inspect  # noqa: PLC0415
+    import re  # noqa: PLC0415
+
+    assert ApprovalLedger.LOCK_WAIT_SECONDS == 30
+    assert ApprovalLedger._lock_wait_ms(ApprovalLedger) == 30_000
+    code = [line for line in inspect.getsource(ApprovalLedger).splitlines()
+            if not line.lstrip().startswith("#")]
+    timeouts = [m for line in code for m in re.findall(r"\btimeout=([^,)\s]+)", line)]
+    busy = [m for line in code for m in re.findall(r"busy_timeout=([^\"']+)", line)]
+    assert timeouts, "no connection timeout found to check"
+    assert set(timeouts) <= {"cls.LOCK_WAIT_SECONDS", "self.LOCK_WAIT_SECONDS"}, timeouts
+    assert busy, "no busy_timeout found to check"
+    assert set(busy) == {"{self._lock_wait_ms()}"}, busy
+
+
+@pytest.mark.usefixtures("short_lock_wait")
 @pytest.mark.parametrize("held", ["ledger", "witness"])
 def test_lock_contention_is_not_diagnosed_as_lost_history(held: str, tmp_path: Path):
     """A busy database is a database. It was reported as a damaged one.
@@ -721,6 +755,7 @@ def test_lock_contention_is_not_diagnosed_as_lost_history(held: str, tmp_path: P
     )
 
 
+@pytest.mark.usefixtures("short_lock_wait")
 def test_a_busy_ledger_does_not_spend_the_grant(tmp_path: Path):
     """Refusing for contention must leave the approval usable.
 
@@ -751,6 +786,7 @@ def test_a_busy_ledger_does_not_spend_the_grant(tmp_path: Path):
     )
 
 
+@pytest.mark.usefixtures("short_lock_wait")
 @pytest.mark.parametrize("held", ["ledger", "witness"])
 def test_contention_on_a_long_lived_ledger_is_not_diagnosed_as_damage(
     held: str, tmp_path: Path,

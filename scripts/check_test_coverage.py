@@ -1596,8 +1596,9 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # A7-P1-2: the crash sweep, both restore directions, and the
     # concurrency controls. The sweep spawns 60 children per node, so
     # this module is slow by construction -- the price of MEASURING a
-    # crash boundary rather than reasoning about it.
-    "tests/test_ledger_atomicity.py": 25,
+    # crash boundary rather than reasoning about it. 28 collected after the
+    # pin on the ledger's one lock-wait setting, floor at band(28) = 26.
+    "tests/test_ledger_atomicity.py": 26,
     # R2: the authoritative-property contract and the terminal
     # classification of every registered attack.
     "tests/test_attack_attribution_contract.py": 9,
@@ -3131,12 +3132,21 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # it; band(n) 7254 -> 7278, the room below what collects 716 -> 718, and the
 # slack the bands grant 724 -> 726. NO SKIP IS ADDED.
 #
+# THE LEDGER'S LOCK WAIT IS ONE SETTING, measured from a fresh collection of
+# this tree: tests/test_ledger_atomicity.py grows 27 -> 28 (every connection
+# the ledger opens takes its wait from `ApprovalLedger.LOCK_WAIT_SECONDS`,
+# which is 30), floor band(28) = 26. 8087 collect across 167 modules; the
+# module-floor sum rises by 1 to 7361 and the aggregate follows to 7369,
+# keeping the same 8 above it; band(n) 7278 -> 7279, the room below what
+# collects stays 718, and the slack the bands grant stays 726. NO SKIP IS
+# ADDED.
+#
 # (rows below):
 #
-#     collected across tests/     8086   (167 modules)
-#     sum of the module floors    7360
-#     band(8086) = ceil(0.9*n)    7278
-#     MINIMUM_COLLECTED           7368
+#     collected across tests/     8087   (167 modules)
+#     sum of the module floors    7361
+#     band(8087) = ceil(0.9*n)    7279
+#     MINIMUM_COLLECTED           7369
 #     above the module sum          8
 #     below what collects         718
 #
@@ -3629,7 +3639,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7368
+MINIMUM_COLLECTED = 7369
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
