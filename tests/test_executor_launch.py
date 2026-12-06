@@ -22,6 +22,7 @@ from nornyx_forge.executor_launch import (
     Secret,
     Station,
     TokenFacts,
+    command_line_units,
     desktop_plan,
     disclosed,
     judge_token,
@@ -174,11 +175,30 @@ def test_arguments_given_as_one_string_are_refused_not_split(arguments):
         "arguments is a sequence of arguments, not one string",)
 
 
-def test_a_command_line_windows_cannot_take_is_refused():
+def test_a_command_line_the_token_start_cannot_take_is_refused():
+    """The runner's process starts through CreateProcessWithTokenW, which
+    takes 1024 characters, not CreateProcess's 32766."""
     exe = len('"C:\\zf\\codex\\codex.exe" ')
-    assert len(_plan(arguments=["a" * (32_766 - exe)]).command_line) == 32_766
-    assert _refusal(arguments=["a" * (32_767 - exe)]) == (
-        "the command line is 32767 characters; Windows takes at most 32766",)
+    assert len(_plan(arguments=["a" * (1_023 - exe)]).command_line) == 1_023
+    assert _refusal(arguments=["a" * (1_024 - exe)]) == (
+        "the command line is 1024 UTF-16 code units; "
+        "CreateProcessWithTokenW takes at most 1023",)
+
+
+def test_the_command_line_is_measured_in_utf16_code_units():
+    """A character outside the Basic Multilingual Plane is one to len() and
+    two to the wide command line the call takes, so the limit is counted in
+    UTF-16 code units."""
+    exe = len('"C:\\zf\\codex\\codex.exe" ')
+    wide = "\U0001F600"
+    fits = (1_023 - exe) // 2
+    assert command_line_units(_plan(arguments=[wide * fits]).command_line) == exe + 2 * fits
+    over = fits + 1
+    command_line = f'"C:\\zf\\codex\\codex.exe" {wide * over}'
+    assert len(command_line) < 1_023 < command_line_units(command_line)
+    assert _refusal(arguments=[wide * over]) == (
+        f"the command line is {exe + 2 * over} UTF-16 code units; "
+        "CreateProcessWithTokenW takes at most 1023",)
 
 
 def test_an_unknown_working_directory_is_refused():
@@ -219,11 +239,16 @@ def test_the_null_policy_names_nothing_and_makes_nothing():
 
 
 def test_a_private_station_is_made_with_its_one_desktop():
+    """Windows names the station after the logon session it is made in: a
+    station cannot be made under a chosen name."""
     d = desktop_plan(DesktopPolicy.PRIVATE_STATION, "r1")
     assert (d.station, d.station_name, d.desktop_name) == (
-        Station.PRIVATE, "nornyx-run-r1", "Default")
+        Station.PRIVATE, None, "Default")
     assert d.create_station and d.create_desktop
     assert (d.station_access, d.desktop_access) == (RUN_STATION_ACCESS, RUN_DESKTOP_ACCESS)
+    # WINSTA_ALL_ACCESS and READ_CONTROL, which a separate account's user32
+    # needs on its station (measured); no other standard right.
+    assert RUN_STATION_ACCESS == 0x037F | 0x00020000
 
 
 def test_a_per_run_desktop_changes_nothing_of_the_interactive_station():
@@ -231,7 +256,7 @@ def test_a_per_run_desktop_changes_nothing_of_the_interactive_station():
     assert (d.station, d.station_name, d.desktop_name) == (
         Station.INTERACTIVE, None, "nornyx-run-r1")
     assert not d.create_station and d.create_desktop
-    assert (d.station_access, d.desktop_access) == (None, 0x37F)
+    assert (d.station_access, d.desktop_access) == (None, 0xC7)
 
 
 @pytest.mark.parametrize("policy", list(DesktopPolicy))

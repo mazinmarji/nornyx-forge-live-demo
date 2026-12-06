@@ -51,6 +51,8 @@ from enum import Enum
 from typing import Any, Protocol
 
 from nornyx_forge.executor_launch import (
+    MAX_CAPTURE_BYTES,
+    Captured,
     LaunchPlan,
     Secret,
     TokenFacts,
@@ -58,25 +60,16 @@ from nornyx_forge.executor_launch import (
     judge_token,
 )
 
+__all__ = ["MAX_CAPTURE_BYTES", "TEARDOWN", "Captured", "LaunchPlatform", "LaunchRecord",
+           "Outcome", "Step", "launch"]
+
 SCHEMA = "nornyx.forge.executor_launch_record.v1"
-
-#: The most each of stdout and stderr is kept, in bytes; a platform truncates
-#: beyond it and says so.
-MAX_CAPTURE_BYTES = 1 << 20
-
 
 class Outcome(str, Enum):
     EXITED = "exited"
     TIMED_OUT = "timed_out"
     REFUSED = "refused"
     FAILED = "failed"
-
-
-@dataclass(frozen=True)
-class Captured:
-    stdout: bytes
-    stderr: bytes
-    truncated: bool
 
 
 class LaunchPlatform(Protocol):
@@ -88,7 +81,7 @@ class LaunchPlatform(Protocol):
     def logon(self, account: str, password: Secret) -> Any: ...
     def token_facts(self, logon: Any) -> TokenFacts: ...
     def load_profile(self, logon: Any, account: str) -> Any: ...
-    def open_desktop(self, plan: LaunchPlan, logon_sid: str) -> Any: ...
+    def open_desktop(self, logon: Any, plan: LaunchPlan, logon_sid: str) -> Any: ...
     def create_job(self, limit_flags: int) -> Any: ...
     def create_suspended(self, logon: Any, plan: LaunchPlan, desktop: Any,
                          environment_block: str) -> Any: ...
@@ -260,7 +253,8 @@ def launch(plan: LaunchPlan, *, account: str, password: Secret,
         held["profile"] = run.step("load_profile",
                                    lambda: platform.load_profile(held["logon"], account))
         held["desktop"] = run.step("open_desktop",
-                                   lambda: platform.open_desktop(plan, logon_sid))
+                                   lambda: platform.open_desktop(held["logon"], plan,
+                                                                 logon_sid))
         held["job"] = run.step("create_job", lambda: platform.create_job(plan.job_limit_flags))
         held["process"] = run.step("create_suspended", lambda: platform.create_suspended(
             held["logon"], plan, held["desktop"], plan.environment_block()))

@@ -82,8 +82,8 @@ class FakePlatform:
     def load_profile(self, logon, account):
         return self._call("load_profile", logon, account, result="H-profile")
 
-    def open_desktop(self, plan, logon_sid):
-        return self._call("open_desktop", plan, logon_sid, result="H-desktop")
+    def open_desktop(self, logon, plan, logon_sid):
+        return self._call("open_desktop", logon, plan, logon_sid, result="H-desktop")
 
     def create_job(self, limit_flags):
         return self._call("create_job", limit_flags, result="H-job")
@@ -172,7 +172,7 @@ def test_the_job_gets_the_plans_limits_and_the_wait_its_timeout():
     calls = dict(platform.calls)
     assert calls["create_job"] == (0x2400,)
     assert calls["wait"] == ("H-process", 30)
-    assert calls["open_desktop"][1] == LOGON
+    assert calls["open_desktop"][0] == "H-logon" and calls["open_desktop"][2] == LOGON
 
 
 def test_the_profile_deleted_is_the_judged_tokens():

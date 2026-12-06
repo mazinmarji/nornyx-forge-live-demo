@@ -92,17 +92,56 @@ JOB_BREAKAWAY_LIMITS = 0x00000800 | 0x00001000
 JOB_LIMIT_FLAGS = (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
                    | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION)
 
-#: The nine desktop-specific rights, DESKTOP_READOBJECTS through
-#: DESKTOP_SWITCHDESKTOP, granted to the run's logon SID on a desktop made for
-#: the run; and the nine window-station-specific rights, from enumerating
-#: desktops through reading the screen, on a station made for it. Both masks
-#: are 0x37f.
-RUN_DESKTOP_ACCESS = 0x037F
-RUN_STATION_ACCESS = 0x037F
+#: What the run's logon SID is granted on a desktop made for the run:
+#: DESKTOP_READOBJECTS, _CREATEWINDOW, _CREATEMENU, _ENUMERATE and
+#: _WRITEOBJECTS (0x01 | 0x02 | 0x04 | 0x40 | 0x80). Not hook control, journal
+#: record or playback, which observe or inject input, nor switching the input
+#: desktop. Desktop rights run from 0x001 to 0x100, so all of them is 0x1ff.
+#: 0x37f is the window-station mask: on a desktop it misses _WRITEOBJECTS and
+#: sets an undefined bit, and a process on such a desktop in the interactive
+#: station fails to initialise user32 (measured: "An internal error occurred").
+RUN_DESKTOP_ACCESS = 0x00C7
+#: What it is granted on a station made for the run: the nine
+#: window-station-specific rights, from enumerating desktops through reading
+#: the screen (0x37f), and READ_CONTROL. The station is the run's own; nothing
+#: else is on it. Measured on a hosted runner, as a separate account with a
+#: batch logon in the creator's own session: with 0x37f alone the process
+#: started and user32 failed to initialise ("A dynamic link library (DLL)
+#: initialization routine failed"); with READ_CONTROL added it initialised,
+#: as it did with every standard right. A process of the station's owner gets
+#: READ_CONTROL implicitly, which is why 0x37f alone ran as the creator. The
+#: desktop needs no READ_CONTROL (measured: with the owner's implicit rights
+#: cancelled, user32 initialises on a desktop granting 0xc7 alone).
+RUN_STATION_ACCESS = 0x0002037F
 
-#: The longest command line CreateProcess takes, in characters, its NUL
-#: excluded.
-MAX_COMMAND_LINE = 32_766
+#: The longest command line a run may have, in UTF-16 code units, its NUL
+#: excluded. A runner's process is started under its own token, through
+#: CreateProcessWithTokenW, whose documentation limits the command line to
+#: 1024 characters: wide characters, so a character outside the Basic
+#: Multilingual Plane takes two. 1023 fits that limit whether or not it
+#: counts the NUL. CreateProcess's own limit, 32766, is not the one that
+#: applies.
+MAX_COMMAND_LINE = 1_023
+
+
+def command_line_units(command_line: str) -> int:
+    """The UTF-16 code units `command_line` takes as a wide string: Python's
+    len() counts a character outside the Basic Multilingual Plane as one,
+    and Windows as two."""
+    return len(command_line.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def command_line_problem(command_line: str) -> str | None:
+    """Why the token start cannot take `command_line`, or None if it can."""
+    units = command_line_units(command_line)
+    if units > MAX_COMMAND_LINE:
+        return (f"the command line is {units} UTF-16 code units; "
+                f"CreateProcessWithTokenW takes at most {MAX_COMMAND_LINE}")
+    return None
+
+#: The most each of stdout and stderr is kept, in bytes; a platform truncates
+#: beyond it and says so.
+MAX_CAPTURE_BYTES = 1 << 20
 
 #: The longest a run may be given, in seconds: one day.
 MAX_TIMEOUT_SECONDS = 86_400
@@ -157,8 +196,11 @@ class Station(str, Enum):
 class DesktopPlan:
     policy: DesktopPolicy
     station: Station
-    #: The station's name when the run makes it; None for the interactive
-    #: station, whose name the platform knows, and for an inherited one.
+    #: The station's name, where the plan chooses it. None throughout: a
+    #: station the run makes is named by Windows after the logon session it
+    #: is made in (a window station cannot be made under a chosen name), the
+    #: interactive station's name the platform knows, and an inherited one
+    #: is the creator's.
     station_name: str | None
     #: The desktop's name, None when the process inherits its creator's.
     desktop_name: str | None
@@ -187,7 +229,7 @@ def desktop_plan(policy: DesktopPolicy, run_id: str) -> DesktopPlan:
     if policy is DesktopPolicy.NULL:
         return DesktopPlan(policy, Station.INHERITED, None, None, False, False, None, None)
     if policy is DesktopPolicy.PRIVATE_STATION:
-        return DesktopPlan(policy, Station.PRIVATE, name, "Default", True, True,
+        return DesktopPlan(policy, Station.PRIVATE, None, "Default", True, True,
                            RUN_STATION_ACCESS, RUN_DESKTOP_ACCESS)
     if policy is DesktopPolicy.PER_RUN_DESKTOP_IN_INTERACTIVE_STATION:
         return DesktopPlan(policy, Station.INTERACTIVE, None, name, False, True,
@@ -224,6 +266,15 @@ def windows_command_line(argv: Sequence[str]) -> str:
         out.append("\\" * (2 * backslashes) + '"')
         parts.append("".join(out))
     return " ".join(parts)
+
+
+@dataclass(frozen=True)
+class Captured:
+    """What a run's process wrote, up to MAX_CAPTURE_BYTES of each stream."""
+
+    stdout: bytes
+    stderr: bytes
+    truncated: bool
 
 
 @dataclass(frozen=True)
@@ -369,9 +420,9 @@ def plan_launch(contract: ExecutorContract, *, run_id: str, runner: str, image: 
     command_line = ""
     if executable and all(isinstance(a, str) and not _has_nul(a) for a in args):
         command_line = windows_command_line((executable, *args))
-        if len(command_line) > MAX_COMMAND_LINE:
-            problems.append(f"the command line is {len(command_line)} characters; "
-                            f"Windows takes at most {MAX_COMMAND_LINE}")
+        too_long = command_line_problem(command_line)
+        if too_long is not None:
+            problems.append(too_long)
     if problems:
         raise LaunchRefused(problems)
 

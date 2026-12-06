@@ -519,9 +519,19 @@ jobs:
       # own CommandLineToArgvW parses back, as well as with a reference parse
       # on every platform. It collects the same tests on every platform and
       # skips none.
-      - name: Windows runtime, bundle builder, launch, provider, control-plane, simulated-journey, provider-gate, capability-guard, gate-handoff, executor-observer, import-table and launch-plan tests, with no skips
+      # tests/test_executor_windows_launch.py joins for the Windows launch
+      # platform. Five of its tests start real processes as this job's own
+      # user. Two make a temporary local account holding the batch logon
+      # right, which they do only on a GitHub-hosted runner, with an elevated
+      # token, where this step sets NORNYX_FORGE_TEMPORARY_ACCOUNT_TESTS; the
+      # account, its right and its profile are removed before the test ends,
+      # and the runner itself is discarded after the job. Its seven Windows
+      # tests are declared skips off Windows; nothing in it skips here.
+      - name: Windows runtime, bundle builder, launch, provider, control-plane, simulated-journey, provider-gate, capability-guard, gate-handoff, executor-observer, import-table, launch-plan and launch-platform tests, with no skips
+        env:
+          NORNYX_FORGE_TEMPORARY_ACCOUNT_TESTS: "1"
         run: |
-          python -m pytest tests/test_windows_host_runtime.py tests/test_windows_runtime.py tests/test_windows_bundle.py tests/test_onboarding_launch.py tests/test_provider_execution.py tests/test_control_plane_authority.py tests/test_standing_obligations_windows.py tests/test_simulated_journey.py tests/test_provider_gate.py tests/test_capability_guard.py tests/test_gate_handoff.py tests/test_executor_observer.py tests/test_pe_imports.py tests/test_executor_launch.py -q -rs --junitxml=windows.xml
+          python -m pytest tests/test_windows_host_runtime.py tests/test_windows_runtime.py tests/test_windows_bundle.py tests/test_onboarding_launch.py tests/test_provider_execution.py tests/test_control_plane_authority.py tests/test_standing_obligations_windows.py tests/test_simulated_journey.py tests/test_provider_gate.py tests/test_capability_guard.py tests/test_gate_handoff.py tests/test_executor_observer.py tests/test_pe_imports.py tests/test_executor_launch.py tests/test_executor_windows_launch.py -q -rs --junitxml=windows.xml
           python - <<'PY'
           import sys, xml.etree.ElementTree as ET
           cases = list(ET.parse("windows.xml").getroot().iter("testcase"))
@@ -532,14 +542,14 @@ jobs:
               for name in skipped:
                   print(f"  {name}")
               sys.exit(1)
-          if len(cases) < 951:
-              print("the windows job collected fewer than 951 tests. Its fourteen modules "
-                    "carry 957 here (7/14/15/19/23/46/54/61/61/73/78/97/97/312), so this floor is 957 - 7 + 1, "
+          if len(cases) < 974:
+              print("the windows job collected fewer than 974 tests. Its fifteen modules "
+                    "carry 980 here (7/14/15/19/22/23/46/54/61/61/73/79/97/97/312), so this floor is 980 - 7 + 1, "
                     "one above what is left when the SMALLEST module -- 7 tests, "
                     "tests/test_standing_obligations_windows.py -- stops running: below it, at "
                     "least one WHOLE module is no longer running in this job. The old "
-                    "floor of 60 is clear of any FIVE of these fourteen -- the five smallest "
-                    "carry 78 -- so five whole modules could vanish beneath "
+                    "floor of 60 is clear of any FIVE of these fifteen -- the five smallest "
+                    "carry 77 -- so five whole modules could vanish beneath "
                     "it. These numbers are not maintained by hand: "
                     "test_the_windows_job_floor_is_the_arithmetic_it_states collects "
                     "the modules this command names and holds the floor, and this "
