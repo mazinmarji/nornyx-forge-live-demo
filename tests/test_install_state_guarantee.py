@@ -1731,13 +1731,20 @@ def _repository_state(git_dir: Path) -> dict[str, object]:
 
 def _parent_repository(project: Path) -> None:
     """The project as a provider's workspace often is: a git repository with a
-    tracked file, so that it has an index, a ref and an object of its own."""
+    tracked file, so that it has an index, a ref and an object of its own.
+
+    The commit runs with automatic maintenance off. Otherwise git may start a
+    detached `maintenance run --auto` after it, and that process takes
+    `objects/maintenance.lock` while the test snapshots `.git`: hosted CI saw
+    one snapshot hold the lock and the next not. Passed with `-c`, so the
+    repository's own config, which the tests compare, is not touched."""
     project.mkdir(exist_ok=True)
     subprocess.run(["git", "init", "--quiet"], cwd=project, check=True, capture_output=True)
     (project / "app").mkdir(exist_ok=True)
     (project / "app" / "main.py").write_text("print('the person built this')\n", encoding="utf-8")
     subprocess.run(["git", "add", "app/main.py"], cwd=project, check=True, capture_output=True)
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit",
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "-c", "maintenance.auto=false", "commit",
                     "--quiet", "-m", "the person's own work"],
                    cwd=project, check=True, capture_output=True)
 

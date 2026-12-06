@@ -31,6 +31,8 @@ demo = [
 dev = [
   "pytest>=8.3,<10",
   "pytest-cov>=6,<7",
+  # Spreads the census over workers in CI; the gate refuses to narrow it.
+  "pytest-xdist>=3.6,<4",
   "ruff>=0.16,<0.18",
   "build>=1.2,<2",
   # `tomllib` is 3.11+; `requires-python` allows 3.10.

@@ -1,11 +1,11 @@
 {
   "approval": "not_granted",
   "assurance_mode": "autonomous_demonstration",
-  "generated_at": "2026-12-06T18:08:25Z",
-  "governed_input_digest": "sha256:541b97432ba9658e5cc4d0f262edc0b8c4f072403fc4b0548748f335734d5b3e",
+  "generated_at": "2026-12-06T20:50:24Z",
+  "governed_input_digest": "sha256:bd74de10f13b184c86647c1ab8bfe9731c4d461535eb5571d3b21fa2c86005c2",
   "human_review": "not_performed",
   "production_approval": "not_granted",
   "schema": "nornyx.forge.approval_record.v1",
   "statement": "No human architecture approval was granted. This record documents the absence of approval; it does not grant one.",
-  "subject_revision": "git:00e1677d87689ee74d2adb091a56fd3cea8124c6"
+  "subject_revision": "git:e383099340ef2f1ffa2a52f1f8889b72eafc8a90"
 }

@@ -1208,3 +1208,197 @@ def test_the_brd_f_005_exemption_still_describes_the_ci_workflow():
         "the workflow no longer mentions `prepare_runtime.py` at all, so this "
         "check passes vacuously and the skip reasons are unbound again"
     )
+
+
+# --------------------------------------------------------------------------
+# Spreading the suite over workers may not narrow it
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("argv, expected", [
+    ([], []),
+    (["--workers", "auto"], ["-n", "auto"]),
+    (["--workers", "4"], ["-n", "4"]),
+])
+def test_the_gate_accepts_a_worker_count_and_passes_it_to_pytest(argv, expected):
+    assert census.workers_option(argv) == expected
+
+
+@pytest.mark.parametrize("argv", [
+    ["-k", "ledger"],
+    ["tests/test_skip_gate.py"],
+    ["--workers"],
+    ["--workers", "0"],
+    ["--workers", "-1"],
+    ["--workers", "4", "-k", "ledger"],
+    ["--workers", "auto", "tests/test_skip_gate.py"],
+    ["--workers", "four"],
+])
+def test_the_gate_refuses_any_argument_that_could_narrow_the_run(argv):
+    """The census may be run on several workers; it may not be filtered.
+
+    A `-k` or a path passed through would run part of the suite, and the floors
+    would be the only thing between that and a green gate. Every spelling here
+    is refused before pytest starts.
+    """
+    with pytest.raises(SystemExit):
+        census.workers_option(argv)
+
+
+def test_the_ci_test_job_runs_the_gate_on_workers_without_narrowing_it():
+    """The instance: what the test matrix actually runs.
+
+    The matrix spreads the census over workers, and the same command still
+    names no test, path or keyword: the whole suite, judged by the same gate.
+    """
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    test_job = workflow.split("  test:", 1)[1].split("\n  container-launch:", 1)[0]
+    runs = [line.strip() for line in test_job.splitlines()
+            if "check_test_coverage.py" in line and not line.strip().startswith("#")]
+    assert runs == ["run: python scripts/check_test_coverage.py --workers auto"], runs
+
+
+def test_the_gate_and_the_suite_partition_on_the_same_marker():
+    """The gate selects by a marker the suite's conftest applies; one name."""
+    import conftest  # noqa: PLC0415
+
+    assert conftest.TREE_WRITER_MARKER == census.TREE_WRITER_MARKER
+
+
+def _quiet_checkout(root: Path) -> tuple[Path, int]:
+    """A small checkout whose every time is an hour old, and a test's start a
+    second ago: Windows stamps files from a coarser clock than `time_ns`."""
+    import os  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    package = root / "pkg"
+    package.mkdir()
+    (package / "a.py").write_text("A = 1\n", encoding="utf-8")
+    old = time.time_ns() - 3_600_000_000_000
+    for path in (package / "a.py", package, root):
+        os.utime(path, ns=(old, old))
+    return package, time.time_ns() - 1_000_000_000
+
+
+def _touched(directory: Path) -> None:
+    """Give a directory a new time, as a POSIX file system does when an entry
+    in it is made, removed or renamed. NTFS need not do so at once, so the
+    tests set it and judge the guard's logic on any platform."""
+    import os  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    now = time.time_ns()
+    os.utime(directory, ns=(now, now))
+
+
+def test_the_worker_guard_ignores_a_byte_code_cache_created_by_an_import(tmp_path: Path):
+    """Creating `__pycache__` changes its package's time; that alone is not a
+    write to the checkout."""
+    import conftest  # noqa: PLC0415
+
+    package, since = _quiet_checkout(tmp_path)
+    listings = conftest._listings(tmp_path)
+    (package / "__pycache__").mkdir()
+    (package / "__pycache__" / "a.cpython-313.pyc").write_bytes(b"\x00")
+    _touched(package)
+    assert conftest._changed_in_checkout(since, tmp_path, listings) == []
+    # Without the worker's listings the same change is still reported, so
+    # the exemption rests on them and on nothing looser.
+    assert conftest._changed_in_checkout(since, tmp_path) == [str(package)]
+
+
+@pytest.mark.parametrize("change", ["added", "removed", "replaced"])
+def test_the_worker_guard_still_reports_an_entry_changed_beside_a_new_cache(
+        tmp_path: Path, change: str):
+    """A new cache explains a package's time only while its other entries are
+    the ones it had: an entry added, removed or renamed beside it still reads
+    as a write, including one created with an old time."""
+    import os  # noqa: PLC0415
+
+    import conftest  # noqa: PLC0415
+
+    package, since = _quiet_checkout(tmp_path)
+    listings = conftest._listings(tmp_path)
+    (package / "__pycache__").mkdir()
+    if change == "added":
+        (package / "b.py").write_text("B = 2\n", encoding="utf-8")
+        os.utime(package / "b.py", ns=(1, 1))
+    elif change == "removed":
+        (package / "a.py").unlink()
+    else:
+        (package / "a.py").rename(package / "c.py")
+        os.utime(package / "c.py", ns=(1, 1))
+    _touched(package)
+    assert str(package) in conftest._changed_in_checkout(since, tmp_path, listings)
+
+
+@pytest.mark.parametrize(("option", "worker", "expected"), [
+    (4, False, True),
+    ("auto", False, True),
+    (0, False, False),
+    (None, False, False),
+    (4, True, False),
+], ids=["controller-4", "controller-auto", "no-workers", "no-xdist", "a-worker"])
+def test_only_the_process_that_starts_workers_makes_the_store(option, worker, expected):
+    """A serial run and the workers themselves leave the checkout to the tests."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    import conftest  # noqa: PLC0415
+
+    config = SimpleNamespace(option=SimpleNamespace(numprocesses=option))
+    if worker:
+        config.workerinput = {}
+    assert conftest._runs_workers(config) is expected
+
+
+def test_the_store_is_made_as_the_application_makes_it(tmp_path: Path):
+    """Missing, it is created empty; present, it is not touched."""
+    import json  # noqa: PLC0415
+
+    import conftest  # noqa: PLC0415
+
+    conftest._make_the_demonstration_store(tmp_path)
+    store = tmp_path / conftest.DEMO_STORE
+    assert json.loads(store.read_text(encoding="utf-8")) == {"cases": {}}
+
+    store.write_text('{"cases": {"c": {}}}', encoding="utf-8")
+    conftest._make_the_demonstration_store(tmp_path)
+    assert store.read_text(encoding="utf-8") == '{"cases": {"c": {}}}'
+
+
+def test_the_harness_names_the_store_the_application_makes():
+    """If the application's store moved, the harness would make the wrong file."""
+    import conftest  # noqa: PLC0415
+
+    from demo_app import main  # noqa: PLC0415
+
+    assert main.STORE.path == conftest.ROOT / conftest.DEMO_STORE
+
+
+def test_on_workers_the_census_is_two_disjoint_parts_of_one_suite(tmp_path: Path):
+    """The marker and its negation, so every test is in exactly one part; the
+    checkout writers alone and without workers."""
+    serial = census.phases([], tmp_path)
+    assert [command[4:] for command, _ in serial] == [[f"--junitxml={tmp_path / 'report.xml'}"]]
+
+    first, second = census.phases(["-n", "auto"], tmp_path)
+    assert first[0][4:] == ["-n", "auto", "-m", f"not {census.TREE_WRITER_MARKER}",
+                            f"--junitxml={tmp_path / 'parallel.xml'}"]
+    assert second[0][4:] == ["-m", census.TREE_WRITER_MARKER,
+                             f"--junitxml={tmp_path / 'serial.xml'}"]
+
+
+def test_parts_that_overlap_are_refused_not_merged(tmp_path: Path):
+    """A test in both parts ran twice and would be counted twice."""
+    def report(name: str, *cases: str) -> Path:
+        path = tmp_path / name
+        body = "".join(f'<testcase classname="tests.test_x" name="{case}"/>' for case in cases)
+        path.write_text(f'<testsuites><testsuite name="pytest">{body}</testsuite></testsuites>',
+                        encoding="utf-8")
+        return path
+
+    merged = tmp_path / "merged.xml"
+    assert census.merge_reports([report("a.xml", "t1", "t2"), report("b.xml", "t3")], merged) == []
+    assert census.classify(merged)[0] == 3
+    assert census.merge_reports(
+        [report("c.xml", "t1", "t2"), report("d.xml", "t2")], merged) == ["tests.test_x::t2"]

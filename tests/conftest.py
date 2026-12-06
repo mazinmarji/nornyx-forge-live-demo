@@ -249,3 +249,199 @@ def _governed_tree_is_left_as_found():
         "and this exact failure has already put forged attestation records into "
         "a commit."
     )
+
+
+# ---------------------------------------------------------------------------
+# Tests that write the real checkout run on their own, one at a time
+# ---------------------------------------------------------------------------
+
+#: The marker `scripts/check_test_coverage.py --workers` partitions on. Kept
+#: equal to the gate's `TREE_WRITER_MARKER`; a test reads both.
+TREE_WRITER_MARKER = "writes_the_checkout"
+
+#: Modules any of whose tests write inside the checkout, measured: a full run
+#: with every test followed by a walk of the checkout for anything changed
+#: during it. Whole modules where the write comes from a shared fixture, a lazy
+#: first use or a family of tests: the test that writes then depends on which
+#: test runs first, and that differs between workers.
+TREE_WRITING_MODULES = frozenset({
+    # `run_case(root=ROOT)` appends to evidence/runtime/ in the checkout.
+    "tests/test_approval_reachability.py",
+    "tests/test_authority_config.py",
+    "tests/test_execution_mode_truth.py",
+    "tests/test_production_security_context.py",
+    # The demo app writes .nornyx/demo-data.json on first use.
+    "tests/test_approval_ledger.py",
+    # Edit the governed contracts and evidence in place, restoring them after.
+    "tests/test_inspection_subject_matrix.py",
+    "tests/test_semantic_binding_theorem.py",
+    "tests/test_subject_completeness.py",
+    # Create and remove dispositions and links under .nornyx/runtime/.
+    "tests/test_standing_development_obligations.py",
+    # Byte-compiles the payload verifier into src/.
+    "tests/test_windows_payload.py",
+    # Adds and removes a linked worktree on the checkout's own repository, so
+    # .git/worktrees/ changes while it runs. Removed by the end of each test,
+    # which is why the first measurement did not see it; the worker guard did.
+    "tests/test_claim_surface_boundary.py",
+})
+
+#: Single tests in modules that are otherwise read-only, named so the rest of
+#: those modules -- six of the slowest minutes in the suite -- stay on workers.
+TREE_WRITING_TESTS = {
+    # The architecture and security gates write .nornyx/architecture/ and
+    # .nornyx/security/ reports.
+    "tests/test_architecture_security.py": frozenset({
+        "test_architecture_gate", "test_security_gate"}),
+    # Child pytest sessions rooted at the checkout write .pytest_cache there.
+    "tests/test_false_green_audit.py": frozenset({
+        "test_a_reproduced_defect_turns_its_own_marked_guard_red",
+        "test_a_collection_that_failed_cannot_establish_the_guard_link",
+        "test_a_module_level_marker_cannot_declare_a_class_for_every_node"}),
+}
+
+
+def writes_the_checkout(nodeid: str) -> bool:
+    """Whether the test with this nodeid is one that writes the checkout."""
+    path, _, rest = nodeid.partition("::")
+    name = rest.split("::")[-1].split("[", 1)[0]
+    return path in TREE_WRITING_MODULES or name in TREE_WRITING_TESTS.get(path, ())
+
+
+#: The demonstration store. Importing `demo_app.main` creates it when it is
+#: missing (`demo_app.main.STORE`); git ignores it.
+DEMO_STORE = Path(".nornyx") / "demo-data.json"
+
+
+def _runs_workers(config) -> bool:
+    """Whether this process is the one that starts pytest-xdist workers."""
+    return not hasattr(config, "workerinput") and bool(
+        getattr(config.option, "numprocesses", None))
+
+
+def _make_the_demonstration_store(root: Path) -> None:
+    """Create the store as the application would; one that exists is left alone."""
+    from demo_app.store import JsonStore  # noqa: PLC0415
+
+    JsonStore(root / DEMO_STORE)
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", f"{TREE_WRITER_MARKER}: writes inside the checkout; never "
+        "run alongside another test")
+    # On a fresh checkout the first worker to import the application creates
+    # the store. The worker guard then fails every test running on any worker
+    # at that moment, and two workers importing at once write one temporary
+    # file. Made once here, before any worker starts. A serial run is unchanged.
+    if _runs_workers(config):
+        _make_the_demonstration_store(ROOT)
+
+
+def pytest_collection_modifyitems(config, items):
+    for item in items:
+        if writes_the_checkout(item.nodeid):
+            item.add_marker(getattr(pytest.mark, TREE_WRITER_MARKER))
+
+
+BYTE_CODE_CACHE = "__pycache__"
+
+
+def _walk(root: Path):
+    """The checkout as the guard reads it: each directory with the entries it
+    judges. Left out: git's object store and index, which git's own locking
+    serialises and which `git status` refreshes opportunistically, and
+    byte-code caches, which Python writes atomically under any number of
+    processes."""
+    import os  # noqa: PLC0415
+
+    for here, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d != BYTE_CODE_CACHE
+                   and not (here == str(root / ".git") and d == "objects")]
+        if here == str(root / ".git"):
+            files = [f for f in files if f not in ("index", "index.lock")]
+        yield here, dirs, files
+
+
+def _listings(root: Path) -> dict:
+    """Each directory's judged entries, as `_walk` reads them."""
+    return {here: frozenset(dirs) | frozenset(files) for here, dirs, files in _walk(root)}
+
+
+def _cache_only(here: str, entries: frozenset, since_ns: int, listings) -> bool:
+    """Whether a directory's new time is explained by its byte-code cache
+    alone: its judged entries are the ones it had when the worker started,
+    and its cache was written since. Creating `__pycache__` changes its
+    parent's time, and the cache itself is left out, so without this a test
+    that only imported a package would read as writing it."""
+    import os  # noqa: PLC0415
+
+    if listings is None or listings.get(here) != entries:
+        return False
+    try:
+        return os.stat(os.path.join(here, BYTE_CODE_CACHE)).st_mtime_ns >= since_ns
+    except FileNotFoundError:
+        return False
+
+
+def _changed_in_checkout(since_ns: int, root: Path = ROOT, listings=None) -> list:
+    """Paths in the checkout changed at or after `since_ns`.
+
+    A deletion or rename shows on its parent directory, so a directory whose
+    time changed counts, unless `listings` (the directories' entries when the
+    worker started) shows the same entries and the change is its byte-code
+    cache's (`_cache_only`). A directory that did not exist then always counts.
+    """
+    import os  # noqa: PLC0415
+
+    changed = []
+    for here, dirs, files in _walk(root):
+        if (here != str(root / ".git") and os.stat(here).st_mtime_ns >= since_ns
+                and not _cache_only(here, frozenset(dirs) | frozenset(files),
+                                    since_ns, listings)):
+            changed.append(here)
+        for name in files:
+            path = os.path.join(here, name)
+            try:
+                if os.lstat(path).st_mtime_ns >= since_ns:
+                    changed.append(path)
+            except FileNotFoundError:
+                changed.append(path)
+    return changed
+
+
+#: The checkout's directories and their entries when this worker began its
+#: first test; `_cache_only` compares against it.
+_WORKER_LISTINGS: dict = {}
+
+
+@pytest.fixture(autouse=True)
+def _workers_leave_the_checkout_alone(request):
+    """On a worker, a test that writes the checkout fails, naming what changed.
+
+    The parallel part of the census is sound only while nothing in it writes
+    the checkout: a contract edited and restored by one test is a different
+    contract to every test reading it meanwhile. The partition above was
+    measured; this keeps it true for tests written after the measurement.
+    Active only under pytest-xdist, so a serial run is unchanged.
+    """
+    import os  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    newline = chr(10)
+    if not os.environ.get("PYTEST_XDIST_WORKER"):
+        yield
+        return
+    if not _WORKER_LISTINGS:
+        _WORKER_LISTINGS.update(_listings(ROOT))
+    since = time.time_ns() - 2_000_000
+    yield
+    changed = _changed_in_checkout(since, ROOT, _WORKER_LISTINGS)
+    assert not changed, (
+        "this test ran on a worker and the checkout changed while it ran:" + newline
+        + newline.join("  " + str(Path(p).relative_to(ROOT)) for p in changed[:20])
+        + newline + newline + "Move the test's workspace into a copy, or add it to "
+        "TREE_WRITING_MODULES or TREE_WRITING_TESTS in tests/conftest.py so it "
+        "runs alone."
+    )
+
