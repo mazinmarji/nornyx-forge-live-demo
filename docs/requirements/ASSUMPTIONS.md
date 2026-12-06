@@ -9208,9 +9208,22 @@ both forms, from a plan `plan_codex` made, with exactly
 `CODEX_ENVIRONMENT_NAMES` in its environment
 (`tests/test_executor_codex_windows.py`). A failure there fails the job.
 
-**Still assumed.** That Codex reads the override as the contract's sandbox,
-and that these names suffice for it to set up that sandbox and run a command
-in it. `--version` is answered before either happens.
+**Codex's desktop contract, measured in the same job.** Read from the pinned
+version's source: the elevated sandbox points its confined command at a
+desktop it names in the interactive window station, `Winsta0`, whatever its
+caller's station. The job runs `codex sandbox` with the elevated sandbox, as
+its own elevated user, on a command that loads user32 and ole32 (the stub
+provider): once directly, with an ordinary Windows environment, and then from
+plans `plan_codex` made, with exactly `CODEX_ENVIRONMENT_NAMES`, under each
+desktop policy. Codex's automatic setup makes its sandbox accounts and their
+network rules on that disposable runner on the first run. The test requires
+the command to run where the caller's station is the interactive one, and
+not to run in a private station; a newer version changes the pin and fails
+the test until its source is read again.
+
+**Still assumed.** That the elevated sandbox set up on the runner behaves as
+it would where it was provisioned instead of set up in the run: a sealed
+setup copied into a fresh home is not exercised here.
 
 **Bounds stated here.** The prompt travels on the command line, so its length
 is bounded by the token start's limit; a longer prompt is refused, never

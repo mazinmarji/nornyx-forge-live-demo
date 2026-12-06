@@ -65,10 +65,11 @@ _TEMPORARY_ACCOUNT = (
     "token, profile, desktop and start run there, under every desktop policy."
 )
 _CODEX_PACKAGE = (
-    "All three run the pinned public Codex package, which only a GitHub-hosted runner job "
+    "All four run the pinned public Codex package, which only a GitHub-hosted runner job "
     "that places it and sets NORNYX_FORGE_CODEX_PACKAGE runs: one checks the placed bytes, "
-    "and two have Codex report its version as a temporary local account, which that job "
-    "alone may make. Anywhere else nothing is fetched or started and all three skip. The "
+    "two have Codex report its version as a temporary local account, which that job alone "
+    "may make, and one runs Codex's elevated sandbox, whose setup makes accounts on that "
+    "disposable runner. Anywhere else nothing is fetched or started and all four skip. The "
     "property is not weakened: the windows-runtime CI job places the package, sets both "
     "variables, runs tests/test_executor_codex_windows.py and refuses a skip, and placing a "
     "package -- every refusal -- runs on every platform on synthetic archives in the same "
@@ -414,6 +415,8 @@ EXPECTED_SKIPS = {
     "tests/test_executor_codex_windows.py::test_windows_codex_reports_its_version_with_the_contracts_environment":
         _CODEX_PACKAGE,
     "tests/test_executor_codex_windows.py::test_windows_codex_through_node_reports_its_version_with_the_contracts_environment":
+        _CODEX_PACKAGE,
+    "tests/test_executor_codex_windows.py::test_windows_codex_sandbox_runs_a_desktop_command_only_from_the_interactive_station":
         _CODEX_PACKAGE,
 }
 
@@ -1729,10 +1732,11 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # band(36) = 33; nothing in it skips.
     "tests/test_executor_codex.py": 33,
     # The pinned public Codex package: the pins and placing a package on
-    # synthetic archives, on every platform; and three Windows tests that
-    # only the windows-runtime job runs -- the placed bytes, and Codex's
-    # version in both forms as a temporary account -- declared skips
-    # elsewhere. 9 collected, floor at band(9) = 9.
+    # synthetic archives, on every platform; and four Windows tests that
+    # only the windows-runtime job runs -- the placed bytes, Codex's version
+    # in both forms as a temporary account, and Codex's sandbox under each
+    # desktop policy -- declared skips elsewhere. 10 collected, floor at
+    # band(10) = 9.
     "tests/test_executor_codex_windows.py": 9,
 }
 
@@ -3072,14 +3076,22 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # stays 719. THREE SKIPS ARE DECLARED: the package's three Windows tests,
 # which only the windows-runtime job runs, and it refuses a skip.
 #
+# CODEX'S SANDBOX JOINS THAT MODULE, measured from a fresh collection of this
+# tree: tests/test_executor_codex_windows.py grows 9 -> 10, floor band(10) =
+# 9, unchanged. 8005 collect across 165 modules; the module-floor sum stays
+# 7285 and the aggregate stays 7293; band(n) 7204 -> 7205, the room below
+# what collects 711 -> 712, and the slack the bands grant 719 -> 720. ONE
+# SKIP IS DECLARED: the sandbox test, which only the windows-runtime job
+# runs.
+#
 # (rows below):
 #
-#     collected across tests/     8004   (165 modules)
+#     collected across tests/     8005   (165 modules)
 #     sum of the module floors    7285
-#     band(8004) = ceil(0.9*n)    7204
+#     band(8005) = ceil(0.9*n)    7205
 #     MINIMUM_COLLECTED           7293
 #     above the module sum          8
-#     below what collects         711
+#     below what collects         712
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3301,7 +3313,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 719 in total, and the aggregate refuses
+# per-module bands already grant 720 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by

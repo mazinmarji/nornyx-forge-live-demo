@@ -6,13 +6,14 @@ a placed file checked against its own digest -- on synthetic archives.
 
 Windows, on a GitHub-hosted runner whose job placed the pinned package and
 sets NORNYX_FORGE_CODEX_PACKAGE (`tests.codex_package.refusal`): the placed
-files are the pinned bytes; and, as a temporary account with the batch logon
+files are the pinned bytes; as a temporary account with the batch logon
 right alone (`tests.windows_temporary_account`), Codex reports its version
 in both forms, started by the launch platform from a plan `plan_codex` made,
 with EXACTLY the contract's environment -- `CODEX_ENVIRONMENT_NAMES` and
-nothing else -- in its own private station. No credential is made, held or
-passed, and no model is reached: `--version` is answered before anything
-else runs.
+nothing else -- in its own private station; and, as the job's own user,
+`codex sandbox` with the elevated sandbox runs the stub provider under each
+desktop policy, which measures Codex's desktop contract. No credential is
+made, held or passed, and no model is reached.
 """
 
 from __future__ import annotations
@@ -24,15 +25,22 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
 import pytest
 
-from nornyx_forge.executor_codex import CODEX_ENVIRONMENT_NAMES, plan_codex
+from nornyx_forge import executor_stub
+from nornyx_forge.executor_codex import (
+    CODEX_ENVIRONMENT_NAMES,
+    ELEVATED_SANDBOX_OVERRIDE,
+    plan_codex,
+)
 from nornyx_forge.executor_contract import load_contract
 from nornyx_forge.executor_launch import Secret, windows_command_line
 from nornyx_forge.executor_launcher import launch
+from nornyx_forge.provider_gate import GATE_ENVIRONMENT_INHERITED
 from tests import codex_package
 from tests.codex_package import (
     ARCHIVES,
@@ -46,6 +54,8 @@ from tests.codex_package import (
 from tests.test_executor_codex import _codex_document
 from tests.windows_temporary_account import refusal as account_refusal
 from tests.windows_temporary_account import temporary_account
+
+STUB_SOURCE = Path(executor_stub.__file__).read_text(encoding="utf-8")
 
 
 def _archive(entries: dict[str, bytes]) -> bytes:
@@ -130,7 +140,7 @@ def test_windows_the_placed_package_holds_the_pinned_bytes():
         assert codex_package.sha256_of(root / relative) == pinned
 
 
-# --- Windows, as a temporary account ----------------------------------------------
+# --- Windows: a plan for the placed package ---------------------------------------
 
 def _refusal() -> str | None:
     return codex_package.refusal() or account_refusal()
@@ -141,68 +151,94 @@ def _grant(path: Path, sid: str, rights: str) -> None:
                    capture_output=True)
 
 
-def _version(tmp_path: Path, form: str) -> dict:
-    """Codex's `--version`, in `form`, as a temporary account, from a plan
-    `plan_codex` made: the record and what it printed."""
-    root = codex_package.tree()
+def _directories(tmp_path: Path) -> dict[str, Path]:
+    """The run's workspace, home, profile and TEMP, made empty."""
+    dirs = {n: tmp_path / n for n in ("ws", "home", "profile")}
+    dirs["tmp"] = dirs["home"] / "tmp"
+    for d in dirs.values():
+        d.mkdir()
+    return dirs
+
+
+def _codex_plan(root: Path, runner_sid: str, dirs: dict[str, Path], *, policy: str,
+                form: str = "binary", run_id: str = "codex", timeout: int = 300):
+    """A plan `plan_codex` makes for the placed package, run by `runner_sid`
+    under `policy`, with exactly `CODEX_ENVIRONMENT_NAMES` in its environment."""
     node = shutil.which("node")
     assert node, "the hosted runner has Node"
     node = str(Path(node).resolve())
-    workspace, home, profile = (tmp_path / n for n in ("ws", "home", "profile"))
-    for d in (workspace, home, profile, home / "tmp"):
-        d.mkdir()
-    with temporary_account() as account:
-        _grant(tmp_path, account.sid, "F")
-        _grant(root, account.sid, "RX")
-        doc = _codex_document()
-        doc["desktop_policy"] = "private_station"
-        doc["environment"]["names"] = list(CODEX_ENVIRONMENT_NAMES)
-        for p in doc["principals"]:
-            if p["id"] == "runner":
-                p["sid"] = account.sid
-        paths = {"provider": (str(root / EXECUTABLE), FILES[EXECUTABLE]),
-                 "bootstrap": (str(root / BOOTSTRAP), FILES[BOOTSTRAP]),
-                 "node": (node, hashlib.sha256(Path(node).read_bytes()).hexdigest()),
-                 "workspace": (str(workspace), None), "run_home": (str(home), None),
-                 "home_in_workspace": (str(workspace / "home"), None)}
-        for o in doc["objects"]:
-            if o["id"] in paths:
-                o["path"], digest = paths[o["id"]]
-                if digest is not None:
-                    o["sha256"] = digest
-        system_root = os.environ.get("SystemRoot", "C:\\Windows")
-        environment = {"PATH": f"{system_root}\\System32;{system_root}",
-                       "ProgramData": os.environ.get("ProgramData", "C:\\ProgramData"),
-                       "SystemRoot": system_root, "SystemDrive": system_root[:2],
-                       "TEMP": str(home / "tmp"), "TMP": str(home / "tmp"),
-                       "USERPROFILE": str(profile)}
-        image, bootstrap = ("provider", None) if form == "binary" else ("node", "bootstrap")
-        plan = plan_codex(load_contract(doc), run_id=f"codex-{form}", runner="runner",
-                          image=image, bootstrap=bootstrap, workspace="workspace",
-                          home="run_home", sandbox="read-only", prompt="unused",
-                          environment=environment, timeout_seconds=300)
-        assert plan.arguments[plan.arguments.index("--cd") + 1] == str(workspace)
-        assert dict(plan.environment)["CODEX_HOME"] == str(home)
-        assert sorted(n for n, _ in plan.environment) == sorted(CODEX_ENVIRONMENT_NAMES)
-        arguments = (*plan.arguments[:1 if bootstrap else 0], "--version")
-        plan = dataclasses.replace(plan, arguments=arguments,
-                                   command_line=windows_command_line(
-                                       (plan.executable, *arguments)))
-        record = launch(plan, account=account.name, password=Secret(account.password),
-                        platform=_platform())
-        text = json.dumps(record.as_document())
-        assert account.password not in text
+    doc = _codex_document()
+    doc["desktop_policy"] = policy
+    doc["environment"]["names"] = list(CODEX_ENVIRONMENT_NAMES)
+    for p in doc["principals"]:
+        if p["id"] == "runner":
+            p["sid"] = runner_sid
+    paths = {"provider": (str(root / EXECUTABLE), FILES[EXECUTABLE]),
+             "bootstrap": (str(root / BOOTSTRAP), FILES[BOOTSTRAP]),
+             "node": (node, hashlib.sha256(Path(node).read_bytes()).hexdigest()),
+             "workspace": (str(dirs["ws"]), None), "run_home": (str(dirs["home"]), None),
+             "home_in_workspace": (str(dirs["ws"] / "home"), None)}
+    for o in doc["objects"]:
+        if o["id"] in paths:
+            o["path"], digest = paths[o["id"]]
+            if digest is not None:
+                o["sha256"] = digest
+    system_root = os.environ.get("SystemRoot", "C:\\Windows")
+    environment = {"PATH": f"{system_root}\\System32;{system_root}",
+                   "ProgramData": os.environ.get("ProgramData", "C:\\ProgramData"),
+                   "SystemRoot": system_root, "SystemDrive": system_root[:2],
+                   "TEMP": str(dirs["tmp"]), "TMP": str(dirs["tmp"]),
+                   "USERPROFILE": str(dirs["profile"])}
+    image, bootstrap = ("provider", None) if form == "binary" else ("node", "bootstrap")
+    plan = plan_codex(load_contract(doc), run_id=run_id, runner="runner", image=image,
+                      bootstrap=bootstrap, workspace="workspace", home="run_home",
+                      sandbox="read-only", prompt="unused", environment=environment,
+                      timeout_seconds=timeout)
+    assert plan.arguments[plan.arguments.index("--cd") + 1] == str(dirs["ws"])
+    assert dict(plan.environment)["CODEX_HOME"] == str(dirs["home"])
+    assert sorted(n for n, _ in plan.environment) == sorted(CODEX_ENVIRONMENT_NAMES)
+    return plan
+
+
+def _with_arguments(plan, arguments: tuple[str, ...]):
+    """The same plan -- image, directories, environment, desktop -- with
+    another argument vector after the image."""
+    return dataclasses.replace(plan, arguments=arguments, command_line=windows_command_line(
+        (plan.executable, *arguments)))
+
+
+def _result(record) -> dict:
     return {"outcome": record.outcome.value, "exit_code": record.exit_code,
             "problems": list(record.problems), "teardown_complete": record.teardown_complete,
             "failed_step": next((s.as_document() for s in record.steps if not s.ok), None),
-            "stdout": (record.stdout or b"").decode("utf-8", "replace")[-2000:],
-            "stderr": (record.stderr or b"").decode("utf-8", "replace")[-2000:]}
+            "stdout": (record.stdout or b"").decode("utf-8", "replace")[-3000:],
+            "stderr": (record.stderr or b"").decode("utf-8", "replace")[-3000:]}
 
 
 def _platform():
     from nornyx_forge.executor_windows_launch import WindowsLaunchPlatform  # noqa: PLC0415
 
     return WindowsLaunchPlatform()
+
+
+# --- Windows, as a temporary account: the version ---------------------------------
+
+def _version(tmp_path: Path, form: str) -> dict:
+    """Codex's `--version`, in `form`, as a temporary account, in its own
+    private station, from a plan `plan_codex` made."""
+    root = codex_package.tree()
+    dirs = _directories(tmp_path)
+    with temporary_account() as account:
+        _grant(tmp_path, account.sid, "F")
+        _grant(root, account.sid, "RX")
+        plan = _codex_plan(root, account.sid, dirs, policy="private_station", form=form,
+                           run_id=f"codex-{form}")
+        plan = _with_arguments(plan, (*plan.arguments[:1 if form == "node" else 0],
+                                      "--version"))
+        record = launch(plan, account=account.name, password=Secret(account.password),
+                        platform=_platform())
+        assert account.password not in json.dumps(record.as_document())
+    return _result(record)
 
 
 def _assert_version(result: dict) -> None:
@@ -227,3 +263,128 @@ def test_windows_codex_through_node_reports_its_version_with_the_contracts_envir
     result = _version(tmp_path, "node")
     record_property("codex_node", json.dumps(result, sort_keys=True))
     _assert_version(result)
+
+
+# --- Windows, as this job's own user: Codex's sandbox and its desktop --------------
+
+#: The desktop policies a sandboxed command is started under, in order. The
+#: first run sets Codex's elevated sandbox up in the shared home; the rest
+#: find it set up.
+SANDBOX_POLICIES = ("null", "per_run_desktop_in_interactive_station", "private_station")
+
+
+def _stub_report(stdout: str) -> dict | None:
+    """The stub's one JSON line, if the confined command printed one."""
+    for line in reversed(stdout.splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                return json.loads(line)
+            except ValueError:
+                return None
+    return None
+
+
+def _ran_on_its_desktop(result: dict) -> bool:
+    """The confined command ran, and user32 and ole32 initialised in it."""
+    report = result.get("stub")
+    return (result["exit_code"] == 0 and report is not None
+            and report.get("user32") == "loaded" and report.get("ole32") == "initialised")
+
+
+def _home_state(home: Path) -> dict:
+    """What Codex's setup left in the home: the names of what is there, and
+    the text of an error report or log, tail only. Never a password: the
+    users file is named, not read."""
+    names = sorted(str(p.relative_to(home)) for p in home.rglob("*"))[:200]
+    texts = {}
+    for p in home.rglob("*"):
+        if p.is_file() and (p.name == "setup_error.json" or p.suffix == ".log"):
+            texts[str(p.relative_to(home))] = p.read_text("utf-8", "replace")[-2000:]
+    return {"files": names, "texts": texts}
+
+
+@pytest.mark.skipif(codex_package.refusal() is not None,
+                    reason=codex_package.refusal() or "")
+def test_windows_codex_sandbox_runs_a_desktop_command_only_from_the_interactive_station(
+        tmp_path, record_property):
+    """Codex's desktop contract, for the pinned version: `codex sandbox` with
+    the elevated sandbox runs a command that loads user32 and ole32 (the
+    stub provider) where its caller's window station is the interactive one,
+    and not where the caller is in a station of its own.
+
+    Read from the version's source: the elevated sandbox points the confined
+    command at a desktop it names in `Winsta0`, whatever the caller's
+    station. Measured here, as this job's own user, which is elevated, so
+    Codex's automatic setup runs its helper without elevating: the first
+    run sets the sandbox up in the home -- its two sandbox accounts and their
+    network rules, on this disposable runner -- and later runs find it set
+    up. A control run starts Codex directly from this process with this
+    process's environment; each launcher run starts it from a plan
+    `plan_codex` made, with exactly the contract's environment, under one
+    desktop policy. No credential is made, held or passed, and no model is
+    reached."""
+    from tests.test_executor_windows_launch import (  # noqa: PLC0415 - Windows only
+        INTERACTIVE_STATION,
+        OwnUser,
+        _own_sid,
+        _own_station,
+    )
+
+    root = codex_package.tree()
+    dirs = _directories(tmp_path)
+    stub = dirs["ws"] / "stub.py"
+    stub.write_text(STUB_SOURCE, encoding="utf-8")
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    sandboxed = ("-c", ELEVATED_SANDBOX_OVERRIDE, "sandbox", "--", python, "-I", "-S",
+                 str(stub))
+    own_station = _own_station()
+
+    # The control's environment is an ordinary Windows one, by name: the
+    # provider gate's fixed list and the system's own names, and nothing
+    # else of this job's.
+    ordinary = {n: os.environ[n] for n in (*GATE_ENVIRONMENT_INHERITED, "SystemRoot",
+                                           "windir", "ComSpec", "PATH")
+                if n in os.environ}
+    control = subprocess.run(
+        [str(root / EXECUTABLE), *sandboxed], cwd=dirs["ws"], capture_output=True,
+        stdin=subprocess.DEVNULL, timeout=900, check=False,
+        env={**ordinary, "CODEX_HOME": str(dirs["home"])})
+    cells = {"control": {
+        "caller_station": own_station, "exit_code": control.returncode,
+        "stdout": control.stdout.decode("utf-8", "replace")[-3000:],
+        "stderr": control.stderr.decode("utf-8", "replace")[-3000:]}}
+    cells["control"]["stub"] = _stub_report(cells["control"]["stdout"])
+    cells["control"]["home_after"] = _home_state(dirs["home"])
+
+    caller_station = {"null": own_station,
+                      "per_run_desktop_in_interactive_station": INTERACTIVE_STATION,
+                      "private_station": None}
+    for n, policy in enumerate(SANDBOX_POLICIES):
+        plan = _codex_plan(root, _own_sid(), dirs, policy=policy, run_id=f"codex-sbx-{n}",
+                           timeout=600)
+        record = launch(_with_arguments(plan, sandboxed), account="unused",
+                        password=Secret("unused"), platform=OwnUser())
+        cell = _result(record)
+        cell["caller_station"] = caller_station[policy]
+        cell["started"] = "create_suspended" in [s.name for s in record.steps if s.ok]
+        cell["stub"] = _stub_report(cell["stdout"])
+        cells[policy] = cell
+    cells["home_final"] = _home_state(dirs["home"])
+    matrix = json.dumps({"version": VERSION, "own_station": own_station, "cells": cells},
+                        indent=1, sort_keys=True)
+    record_property("codex_sandbox_matrix", matrix)
+
+    if own_station == INTERACTIVE_STATION:
+        assert _ran_on_its_desktop(cells["control"]), matrix
+    for policy in SANDBOX_POLICIES:
+        cell = cells[policy]
+        assert cell["problems"] == [] and cell["teardown_complete"], matrix
+        if not cell["started"]:
+            continue
+        if cell["caller_station"] == INTERACTIVE_STATION:
+            assert _ran_on_its_desktop(cell), (policy, matrix)
+        elif policy == "private_station":
+            assert not _ran_on_its_desktop(cell), (policy, matrix)
+    assert any(cells[p]["started"] and cells[p]["caller_station"] == INTERACTIVE_STATION
+               for p in SANDBOX_POLICIES), matrix
