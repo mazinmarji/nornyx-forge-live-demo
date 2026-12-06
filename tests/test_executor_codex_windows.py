@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -267,10 +268,46 @@ def test_windows_codex_through_node_reports_its_version_with_the_contracts_envir
 
 # --- Windows, as this job's own user: Codex's sandbox and its desktop --------------
 
-#: The desktop policies a sandboxed command is started under, in order. The
-#: first run sets Codex's elevated sandbox up in the shared home; the rest
-#: find it set up.
+#: The desktop policies a sandboxed command is started under, in order. A
+#: setup run before them sets Codex's elevated sandbox up in the shared home;
+#: they find it set up.
 SANDBOX_POLICIES = ("null", "per_run_desktop_in_interactive_station", "private_station")
+
+#: The named mutex Codex's read-ACL helper holds while it grants the sandbox
+#: users read on a run's roots, the working directory among them (read from
+#: the pinned version's source). Codex starts that helper without waiting
+#: for it, so a run that follows at once can find its working directory not
+#: yet readable by the sandbox account: measured on a first run, whose
+#: runner failed to start there with ERROR_DIRECTORY (267).
+READ_ACL_MUTEX = "Local\\CodexSandboxReadAcl"
+
+
+def _await_read_acl_helper(timeout: float = 300.0, quiet: float = 5.0) -> float:
+    """Wait until no read-ACL helper has held its mutex for `quiet` seconds
+    together, and return how long the wait took. A helper just started may
+    not hold it yet, hence the quiet span rather than one look."""
+    import ctypes  # noqa: PLC0415 - Windows only
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenMutexW.restype = ctypes.c_void_p
+    kernel32.OpenMutexW.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p)
+    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    synchronize, not_found = 0x00100000, 2
+    start = clear_since = time.monotonic()
+    while True:
+        handle = kernel32.OpenMutexW(synchronize, 0, READ_ACL_MUTEX)
+        error = 0 if handle else ctypes.get_last_error()
+        now = time.monotonic()
+        if handle:
+            kernel32.CloseHandle(handle)
+        if handle or error != not_found:
+            clear_since = now
+        elif now - clear_since >= quiet:
+            return round(now - start, 1)
+        assert now - start < timeout, (
+            f"Codex's read-ACL helper still holds {READ_ACL_MUTEX} after {timeout} s "
+            f"(last error {error})")
+        time.sleep(0.5)
 
 
 def _stub_report(stdout: str) -> dict | None:
@@ -316,14 +353,17 @@ def test_windows_codex_sandbox_runs_a_desktop_command_only_from_the_interactive_
     Read from the version's source: the elevated sandbox points the confined
     command at a desktop it names in `Winsta0`, whatever the caller's
     station. Measured here, as this job's own user, which is elevated, so
-    Codex's automatic setup runs its helper without elevating: the first
-    run sets the sandbox up in the home -- its two sandbox accounts and their
-    network rules, on this disposable runner -- and later runs find it set
-    up. A control run starts Codex directly from this process with this
-    process's environment; each launcher run starts it from a plan
-    `plan_codex` made, with exactly the contract's environment, under one
-    desktop policy. No credential is made, held or passed, and no model is
-    reached."""
+    Codex's automatic setup runs its helper without elevating: a setup run
+    sets the sandbox up in the home -- its two sandbox accounts and their
+    network rules, on this disposable runner -- and is recorded, not judged;
+    the test then waits for Codex's read-ACL helper to finish, and later runs
+    find the sandbox set up. A control run starts Codex directly from this
+    process with an ordinary environment; each launcher run starts it from a
+    plan `plan_codex` made, with exactly the contract's environment, under
+    one desktop policy. Every run has the run's own profile and TEMP, never
+    this job's: Codex's setup grants its sandbox users read on each entry of
+    the caller's USERPROFILE. No credential is made, held or passed, and no
+    model is reached."""
     from tests.test_executor_windows_launch import (  # noqa: PLC0415 - Windows only
         INTERACTIVE_STATION,
         OwnUser,
@@ -340,22 +380,30 @@ def test_windows_codex_sandbox_runs_a_desktop_command_only_from_the_interactive_
                  str(stub))
     own_station = _own_station()
 
-    # The control's environment is an ordinary Windows one, by name: the
+    # The direct runs' environment is an ordinary Windows one, by name: the
     # provider gate's fixed list and the system's own names, and nothing
-    # else of this job's.
+    # else of this job's -- with the run's own profile and TEMP in place of
+    # this job's, as the plans have them.
     ordinary = {n: os.environ[n] for n in (*GATE_ENVIRONMENT_INHERITED, "SystemRoot",
                                            "windir", "ComSpec", "PATH")
                 if n in os.environ}
-    control = subprocess.run(
-        [str(root / EXECUTABLE), *sandboxed], cwd=dirs["ws"], capture_output=True,
-        stdin=subprocess.DEVNULL, timeout=900, check=False,
-        env={**ordinary, "CODEX_HOME": str(dirs["home"])})
-    cells = {"control": {
-        "caller_station": own_station, "exit_code": control.returncode,
-        "stdout": control.stdout.decode("utf-8", "replace")[-3000:],
-        "stderr": control.stderr.decode("utf-8", "replace")[-3000:]}}
-    cells["control"]["stub"] = _stub_report(cells["control"]["stdout"])
-    cells["control"]["home_after"] = _home_state(dirs["home"])
+    ordinary.update(USERPROFILE=str(dirs["profile"]), TEMP=str(dirs["tmp"]),
+                    TMP=str(dirs["tmp"]), CODEX_HOME=str(dirs["home"]))
+
+    def direct() -> dict:
+        run = subprocess.run(
+            [str(root / EXECUTABLE), *sandboxed], cwd=dirs["ws"], capture_output=True,
+            stdin=subprocess.DEVNULL, timeout=900, check=False, env=ordinary)
+        cell = {"caller_station": own_station, "exit_code": run.returncode,
+                "stdout": run.stdout.decode("utf-8", "replace")[-3000:],
+                "stderr": run.stderr.decode("utf-8", "replace")[-3000:]}
+        cell["stub"] = _stub_report(cell["stdout"])
+        return cell
+
+    cells = {"setup": direct()}
+    cells["setup"]["read_acl_helper_wait_seconds"] = _await_read_acl_helper()
+    cells["setup"]["home_after"] = _home_state(dirs["home"])
+    cells["control"] = direct()
 
     caller_station = {"null": own_station,
                       "per_run_desktop_in_interactive_station": INTERACTIVE_STATION,

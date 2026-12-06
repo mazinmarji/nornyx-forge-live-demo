@@ -9216,10 +9216,24 @@ its own elevated user, on a command that loads user32 and ole32 (the stub
 provider): once directly, with an ordinary Windows environment, and then from
 plans `plan_codex` made, with exactly `CODEX_ENVIRONMENT_NAMES`, under each
 desktop policy. Codex's automatic setup makes its sandbox accounts and their
-network rules on that disposable runner on the first run. The test requires
-the command to run where the caller's station is the interactive one, and
-not to run in a private station; a newer version changes the pin and fails
-the test until its source is read again.
+network rules on that disposable runner in a setup run, which is recorded and
+not judged. The test requires the command to run where the caller's station
+is the interactive one, and not to run in a private station; a newer version
+changes the pin and fails the test until its source is read again. Every run
+has the run's own profile and TEMP: Codex's setup grants its sandbox users
+read on each entry of the caller's `USERPROFILE`.
+
+**A first run in a fresh home can fail, measured.** The first hosted run
+of this test made its first run directly, with the job's own profile, and
+Codex's runner failed to start in the workspace with `ERROR_DIRECTORY`
+(267); the two launcher runs from the interactive station that followed it,
+in the same home and workspace, ran on their desktop. From
+the source, two causes fit and the run did not separate them: Codex starts
+the helper that grants its sandbox users read on the working directory
+without waiting for it, and that run's profile-wide grants were the ones
+being made. The test now waits for the helper's mutex to clear after its
+setup run. A flow that runs Codex has to set its home up, and let that
+helper finish, before the run it relies on.
 
 **Still assumed.** That the elevated sandbox set up on the runner behaves as
 it would where it was provisioned instead of set up in the run: a sealed
