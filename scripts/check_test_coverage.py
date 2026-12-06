@@ -1751,6 +1751,12 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # reported as success. 29 collected, floor at band(29) = 27; nothing in
     # it skips.
     "tests/test_codex_worker_contract.py": 27,
+    # The governed Codex run as one flow (A-067): the order of its seven
+    # steps, what stops it before the cycle opens, the close on every path
+    # once it opened, an interrupt included, and the furthest state named;
+    # one case binds the real stage, import and static verification. 26
+    # collected, floor at band(26) = 24; nothing in it skips.
+    "tests/test_gated_flow.py": 24,
 }
 
 # Raised again, from 1120, when round-3 remediation took the suite to 1255 and
@@ -3105,34 +3111,34 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # collects 712 -> 714, and the slack the bands grant 720 -> 722. NO SKIP IS
 # ADDED: the tests drive the launch core with a recording platform.
 #
-# THE CENSUS RUNS ON WORKERS, measured from a fresh collection of this tree:
-# tests/test_skip_gate.py grows 43 -> 62 (the `--workers` option accepted in
-# its two spellings and refused in every form that could narrow the run, the
-# test matrix's command read back, the shared partition marker, the two
-# disjoint parts and the refusal of overlapping ones, and the worker guard's
-# byte-code-cache rule with the changes it still reports), floor band(62) =
-# 56. 8053 collect across 166 modules; the module-floor sum rises by 17 to
-# 7329 and the aggregate follows to 7337, keeping the same 8 above it;
-# band(n) 7231 -> 7248, the room below what collects 714 -> 716, and the
-# slack the bands grant 722 -> 724. NO SKIP IS ADDED.
+# THE GATED FLOW ADDS ONE MODULE, measured from a fresh collection of this
+# tree: tests/test_gated_flow.py, 26 collected, floor band(26) = 24. 8060
+# collect across 167 modules; the module-floor sum rises by 24 to 7336 and
+# the aggregate follows to 7344, keeping the same 8 above it; band(n) 7231 ->
+# 7254, the room below what collects 714 -> 716, and the slack the bands
+# grant 722 -> 724. NO SKIP IS ADDED: the cycle is a recording fake and the
+# launch core runs on a recording platform.
 #
-# THE STORE IS MADE BEFORE THE WORKERS START, measured from a fresh
-# collection of this tree: tests/test_skip_gate.py grows 62 -> 69 (which
-# process makes the demonstration store, in five cases; the store made as the
-# application makes it; the harness naming the application's store), floor
-# band(69) = 63. 8060 collect across 166 modules; the module-floor sum rises
-# by 7 to 7336 and the aggregate follows to 7344, keeping the same 8 above
-# it; band(n) 7248 -> 7254, the room below what collects stays 716, and the
-# slack the bands grant stays 724. NO SKIP IS ADDED.
+# THE CENSUS RUNS ON WORKERS, measured from a fresh collection of this tree
+# with the gated flow in it: tests/test_skip_gate.py grows 43 -> 69 (the
+# `--workers` option accepted in its two spellings and refused in every form
+# that could narrow the run, the test matrix's command read back, the shared
+# partition marker, the two disjoint parts and the refusal of overlapping
+# ones, the worker guard's byte-code-cache rule with the changes it still
+# reports, and the demonstration store made before the workers start), floor
+# band(69) = 63. 8086 collect across 167 modules; the module-floor sum rises
+# by 24 to 7360 and the aggregate follows to 7368, keeping the same 8 above
+# it; band(n) 7254 -> 7278, the room below what collects 716 -> 718, and the
+# slack the bands grant 724 -> 726. NO SKIP IS ADDED.
 #
 # (rows below):
 #
-#     collected across tests/     8060   (166 modules)
-#     sum of the module floors    7336
-#     band(8060) = ceil(0.9*n)    7254
-#     MINIMUM_COLLECTED           7344
+#     collected across tests/     8086   (167 modules)
+#     sum of the module floors    7360
+#     band(8086) = ceil(0.9*n)    7278
+#     MINIMUM_COLLECTED           7368
 #     above the module sum          8
-#     below what collects         716
+#     below what collects         718
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3354,7 +3360,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 724 in total, and the aggregate refuses
+# per-module bands already grant 726 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3623,7 +3629,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7344
+MINIMUM_COLLECTED = 7368
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
@@ -3935,6 +3941,7 @@ REQUIRED_MODULES = (
     "tests/test_executor_codex.py",
     "tests/test_executor_codex_windows.py",
     "tests/test_codex_worker_contract.py",
+    "tests/test_gated_flow.py",
 )
 
 

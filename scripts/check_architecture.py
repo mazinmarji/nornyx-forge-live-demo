@@ -1194,6 +1194,13 @@ forbidden = {
         "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
         "tempfile", "urllib", "ctypes", "os", "pathlib", "io",
     },
+    # The gated flow orders the calls it is given: every stage, start, cycle
+    # act, import and verification is a callable its caller binds, so it
+    # needs no way to start a process, open a file or reach the network.
+    "src/nornyx_forge/gated_flow.py": {
+        "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
+        "tempfile", "urllib", "ctypes", "os", "io",
+    },
 }
 for relative, banned in forbidden.items():
     path = ROOT / relative
