@@ -1748,6 +1748,12 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # reported as success. 29 collected, floor at band(29) = 27; nothing in
     # it skips.
     "tests/test_codex_worker_contract.py": 27,
+    # The governed Codex run as one flow (A-067): the order of its seven
+    # steps, what stops it before the cycle opens, the close on every path
+    # once it opened, an interrupt included, and the furthest state named;
+    # one case binds the real stage, import and static verification. 26
+    # collected, floor at band(26) = 24; nothing in it skips.
+    "tests/test_gated_flow.py": 24,
 }
 
 # Raised again, from 1120, when round-3 remediation took the suite to 1255 and
@@ -3102,14 +3108,22 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # collects 712 -> 714, and the slack the bands grant 720 -> 722. NO SKIP IS
 # ADDED: the tests drive the launch core with a recording platform.
 #
+# THE GATED FLOW ADDS ONE MODULE, measured from a fresh collection of this
+# tree: tests/test_gated_flow.py, 26 collected, floor band(26) = 24. 8060
+# collect across 167 modules; the module-floor sum rises by 24 to 7336 and
+# the aggregate follows to 7344, keeping the same 8 above it; band(n) 7231 ->
+# 7254, the room below what collects 714 -> 716, and the slack the bands
+# grant 722 -> 724. NO SKIP IS ADDED: the cycle is a recording fake and the
+# launch core runs on a recording platform.
+#
 # (rows below):
 #
-#     collected across tests/     8034   (166 modules)
-#     sum of the module floors    7312
-#     band(8034) = ceil(0.9*n)    7231
-#     MINIMUM_COLLECTED           7320
+#     collected across tests/     8060   (167 modules)
+#     sum of the module floors    7336
+#     band(8060) = ceil(0.9*n)    7254
+#     MINIMUM_COLLECTED           7344
 #     above the module sum          8
-#     below what collects         714
+#     below what collects         716
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3331,7 +3345,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 722 in total, and the aggregate refuses
+# per-module bands already grant 724 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3600,7 +3614,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7320
+MINIMUM_COLLECTED = 7344
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
@@ -3912,6 +3926,7 @@ REQUIRED_MODULES = (
     "tests/test_executor_codex.py",
     "tests/test_executor_codex_windows.py",
     "tests/test_codex_worker_contract.py",
+    "tests/test_gated_flow.py",
 )
 
 
