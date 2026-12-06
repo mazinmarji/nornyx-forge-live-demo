@@ -9246,3 +9246,48 @@ worker, authorizes a run or claims any confinement property.
 
 **Serves.** A governed Codex run whose directories, environment and sandbox
 are the contract's, decided before anything starts.
+
+## A-066 The Codex worker can start its provider from the contract's plan through the launch core, and reports every way that run ends without calling it success
+
+**The defect.** `executor_codex.plan_codex` made a Codex run's plan under an
+executor contract, but nothing used it: the Codex worker still built its own
+vector, with `--cd` naming Forge's workspace, and started it directly or
+handed it to the run-act gate.
+
+**The rule now.** `CodexWorker(launch=ContractLaunch(...))` is a third path,
+opt-in beside the direct and gate paths, which are unchanged:
+- the worker composes the same prompt and chooses the same sandbox mode as
+  the direct path, and asks `plan_codex` for the run's plan; it builds no
+  vector of its own;
+- the `workspace` it is called with must be the contract's run workspace,
+  compared as a Windows path, or the run is refused before any process
+  exists; a plan the contract refuses is reported with every reason, a
+  prompt past the launch core's bound among them, and the prompt is never
+  shortened;
+- the plan is carried out by a `start` the caller supplies: the launch core
+  (`executor_launcher.launch`) bound to the run's platform and the runner's
+  logon. The worker is an adapter and may not import the launch core, which
+  is application code, so it neither holds the runner's password nor
+  chooses the platform;
+- a refused token is a refusal (2); a failed launch step, an incomplete
+  teardown, output withheld because it held a secret of the run, and output
+  cut at the capture bound are `LAUNCH_INCOMPLETE_RETURNCODE` (4); a timeout
+  is 124; an exit is its code. Output is decoded strictly and the session is
+  read from the event stream, as on the direct path. A run succeeds only when
+  Codex exited 0, its output was kept whole and decoded, and teardown
+  completed;
+- the result carries the launch core's record as `launch_record`, which
+  withholds every secret of the plan.
+
+**Assumed.** That a goal short enough for the launch core's command-line
+bound (1023 UTF-16 code units, prompt and paths included) is enough for the
+runs this path serves; a longer task needs its inputs staged in the run's
+workspace, which is the gated flow's, not the worker's.
+
+**Bounds stated here.** Nothing here makes or removes the run's directories,
+stages Forge's inputs into the workspace, holds or releases what the run
+wrote, authorizes a run, or claims that Codex's sandbox confines it. Those
+are the preflight's, the gate's and the flow's.
+
+**Serves.** One governed Codex run through Forge's own worker, started from
+the contract's plan rather than from a vector the worker composes.

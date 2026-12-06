@@ -56,6 +56,10 @@ class WorkerResult:
     session_id: str | None = None
     command: tuple[str, ...] = ()
     returncode: int = 0
+    #: The launch core's record of the run (`LaunchRecord.as_document()`),
+    #: when the worker started its provider under an executor contract; None
+    #: on every other path. It withholds every secret the plan carries.
+    launch_record: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)

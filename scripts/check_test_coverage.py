@@ -1738,6 +1738,16 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # desktop policy -- declared skips elsewhere. 10 collected, floor at
     # band(10) = 9.
     "tests/test_executor_codex_windows.py": 9,
+    # The Codex worker's contract path, against the real launch core and a
+    # recording platform: the plan_codex plan started in the run's workspace
+    # with the run's home, the direct path's prompt and sandbox choice, the
+    # Node form, refusals before any process (another workspace, a prompt
+    # past the bound, every plan reason), and each launch outcome -- a
+    # refused token, a failed step, a timeout, a nonzero exit, withheld,
+    # truncated or undecodable output, an incomplete teardown -- never
+    # reported as success. 29 collected, floor at band(29) = 27; nothing in
+    # it skips.
+    "tests/test_codex_worker_contract.py": 27,
 }
 
 # Raised again, from 1120, when round-3 remediation took the suite to 1255 and
@@ -3084,14 +3094,22 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # SKIP IS DECLARED: the sandbox test, which only the windows-runtime job
 # runs.
 #
+# THE CODEX WORKER'S CONTRACT PATH ADDS ONE MODULE, measured from a fresh
+# collection of this tree: tests/test_codex_worker_contract.py, 29
+# collected, floor band(29) = 27. 8034 collect across 166 modules; the
+# module-floor sum rises by 27 to 7312 and the aggregate follows to 7320,
+# keeping the same 8 above it; band(n) 7205 -> 7231, the room below what
+# collects 712 -> 714, and the slack the bands grant 720 -> 722. NO SKIP IS
+# ADDED: the tests drive the launch core with a recording platform.
+#
 # (rows below):
 #
-#     collected across tests/     8005   (165 modules)
-#     sum of the module floors    7285
-#     band(8005) = ceil(0.9*n)    7205
-#     MINIMUM_COLLECTED           7293
+#     collected across tests/     8034   (166 modules)
+#     sum of the module floors    7312
+#     band(8034) = ceil(0.9*n)    7231
+#     MINIMUM_COLLECTED           7320
 #     above the module sum          8
-#     below what collects         712
+#     below what collects         714
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3313,7 +3331,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 720 in total, and the aggregate refuses
+# per-module bands already grant 722 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3582,7 +3600,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7293
+MINIMUM_COLLECTED = 7320
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
@@ -3893,6 +3911,7 @@ REQUIRED_MODULES = (
     "tests/test_executor_windows_launch.py",
     "tests/test_executor_codex.py",
     "tests/test_executor_codex_windows.py",
+    "tests/test_codex_worker_contract.py",
 )
 
 
