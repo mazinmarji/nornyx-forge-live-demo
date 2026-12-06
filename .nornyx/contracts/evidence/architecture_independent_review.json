@@ -1,7 +1,7 @@
 {
   "authenticated_inspections": {},
-  "generated_at": "2026-12-06T20:15:04Z",
-  "governed_input_digest": "sha256:73b778f7de90c5d4fda68a1f43a91dbc7d580c040714cff7c856523beffc2406",
+  "generated_at": "2026-12-06T20:50:24Z",
+  "governed_input_digest": "sha256:bd74de10f13b184c86647c1ab8bfe9731c4d461535eb5571d3b21fa2c86005c2",
   "human_review": "not_performed",
   "reviewer_type": "read_only_ai_inspector",
   "reviewers": [],
@@ -14,6 +14,6 @@
     "source_sha256": null
   },
   "statement": "NO AUTHENTICATED INSPECTION OF THIS SUBJECT EXISTS. Any reviewer rows below come from an in-session report that is not part of the governed content and decides nothing. This record asserts no independence: an unauthenticated file cannot establish that the party who produced it was independent of it.",
-  "subject_revision": "git:80956752133f0ec6eae6b7859642dcc855988bb7",
+  "subject_revision": "git:e383099340ef2f1ffa2a52f1f8889b72eafc8a90",
   "verdict_basis": "no authenticated inspection of the current subject; the in-session report is displayed but decides nothing (no reviewer trust store, so no inspection can be authenticated (~/.nornyx/forge_reviewer_trust.json (absent)))"
 }
