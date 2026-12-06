@@ -4,12 +4,12 @@
     "approval_record"
   ],
   "contract": ".nornyx/contracts/runtime_network.nyx",
-  "generated_at": "2026-12-06T07:49:09Z",
-  "governed_input_digest": "sha256:7f6158f9c22cd1b35cf61fb2f9d3ffbbe2a39ebf4d0bc515b5e149da4fad7158",
+  "generated_at": "2026-12-06T08:04:35Z",
+  "governed_input_digest": "sha256:0eb1106698cf3648e70391f3a81bae57c11568ef056648b2c5b94ad1ac67b44d",
   "records": [
     "agentic_network_contract_review",
     "evidence_manifest"
   ],
   "schema": "nornyx.forge.evidence_manifest.v1",
-  "subject_revision": "git:3ad59889d69eee8516683d66376341b69c9eaec9"
+  "subject_revision": "git:bf87762d20cb3f568487a1d368a608e7648d08b6"
 }

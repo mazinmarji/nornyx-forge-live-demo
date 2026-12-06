@@ -9195,9 +9195,22 @@ one run's inputs into a launch plan, or refuses with every reason:
 - the prompt is the last argument, not empty and not starting with a dash,
   and the whole command line fits the token start's 1023 UTF-16 code units.
 
-**Assumed, and to be measured on a host.** That Codex reads the override as
-the contract's sandbox, and that `CODEX_ENVIRONMENT_NAMES` suffice for it to
-start and set up that sandbox. Neither is established by this plan.
+`CODEX_ENVIRONMENT_NAMES` includes `SystemDrive`: Windows expands the
+ProgramData known folder's stored location through it, and without it that
+folder does not resolve, as the launch platform's Windows tests measure.
+
+**Checked in the hosted Windows job.** The job places the public Codex 0.169.0
+package from the npm registry, each archive refused unless its SHA-256 is the
+pinned one and the executable and bootstrap script checked against their own
+digests, with no credential. As a temporary account with the batch logon
+right alone, in its own private station, Codex then reports its version in
+both forms, from a plan `plan_codex` made, with exactly
+`CODEX_ENVIRONMENT_NAMES` in its environment
+(`tests/test_executor_codex_windows.py`). A failure there fails the job.
+
+**Still assumed.** That Codex reads the override as the contract's sandbox,
+and that these names suffice for it to set up that sandbox and run a command
+in it. `--version` is answered before either happens.
 
 **Bounds stated here.** The prompt travels on the command line, so its length
 is bounded by the token start's limit; a longer prompt is refused, never

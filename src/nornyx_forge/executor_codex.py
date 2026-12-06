@@ -69,9 +69,12 @@ SANDBOX_MODES = ("read-only", "workspace-write")
 CODEX_BACKEND = Backend.CODEX_ELEVATED
 
 #: The names the contract's environment must hold for a Codex run.
-#: `CODEX_HOME` is set here; the run supplies the rest.
-CODEX_ENVIRONMENT_NAMES = ("CODEX_HOME", "PATH", "ProgramData", "SystemRoot", "TEMP",
-                           "TMP", "USERPROFILE")
+#: `CODEX_HOME` is set here; the run supplies the rest. `SystemDrive` is
+#: among them because Windows expands the ProgramData known folder's stored
+#: location through it: without it that folder does not resolve, which the
+#: launch platform's Windows tests measure.
+CODEX_ENVIRONMENT_NAMES = ("CODEX_HOME", "PATH", "ProgramData", "SystemDrive",
+                           "SystemRoot", "TEMP", "TMP", "USERPROFILE")
 
 #: The configuration override that names the contract's backend to Codex.
 ELEVATED_SANDBOX_OVERRIDE = 'windows.sandbox="elevated"'

@@ -22,7 +22,7 @@ from tests.executor_fixtures import RUNNER, _rules, contract_document, gate_only
 
 KEY = "sk-synthetic-0123456789"
 ENV = {"PATH": "C:\\Windows\\System32", "ProgramData": "C:\\ProgramData",
-       "SystemRoot": "C:\\Windows", "TEMP": "C:\\zr\\codex\\run\\tmp",
+       "SystemDrive": "C:", "SystemRoot": "C:\\Windows", "TEMP": "C:\\zr\\codex\\run\\tmp",
        "TMP": "C:\\zr\\codex\\run\\tmp", "USERPROFILE": "C:\\zr\\codex\\run\\profile"}
 PROMPT = "Do the bounded goal."
 RX = ["execute", "read"]
@@ -33,7 +33,7 @@ def _codex_document(base=None) -> dict:
     beside the run home, CODEX_HOME and a key among the names, and Node with
     the package's bootstrap script for the Node form."""
     doc = base if base is not None else contract_document()
-    doc["environment"]["names"] += ["CODEX_HOME", "PROVIDER_KEY"]
+    doc["environment"]["names"] += ["CODEX_HOME", "PROVIDER_KEY", "SystemDrive"]
     principals = [p["id"] for p in doc["principals"] if p["role"] != "administrative"]
 
     def rules(required):
