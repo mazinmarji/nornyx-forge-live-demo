@@ -9170,3 +9170,39 @@ serving process and is gone after a restart.
 
 **Serves.** A person whose build failed is told, in plain words, which check
 stopped it and which requirement the tests do not cover.
+
+## A-065 A Codex run under an executor contract names the run's own workspace and home and the contract's sandbox; that Codex needs nothing more is measured, not assumed
+
+**The defect.** The Codex worker built its argument vector with `--cd`
+naming Forge's own workspace, inherited `CODEX_HOME` (or its absence) from
+Forge's environment, and left the Windows sandbox to whatever Codex's
+configuration file held. Started under an executor contract, that vector
+would name a directory the run does not own, a home outside the run's state
+and a sandbox the contract does not choose.
+
+**The rule now.** `executor_codex.plan_codex` turns an admitted contract and
+one run's inputs into a launch plan, or refuses with every reason:
+- the contract's backend is Codex's elevated sandbox, and the run says so on
+  Codex's command line (`-c windows.sandbox="elevated"`); the sandbox mode is
+  `read-only` or `workspace-write`, never the mode that turns it off;
+- the provider is either Codex's own executable or Node with the package's
+  bootstrap script first, a provisioned file the runner's rule requires it to
+  read; the image is the contract's either way;
+- `--cd` and the working directory name the contract's run workspace, and
+  `CODEX_HOME` its run home: two run directories, neither inside the other;
+- the contract names every variable in `CODEX_ENVIRONMENT_NAMES`; the run
+  supplies each value but `CODEX_HOME`, which comes from the home object;
+- the prompt is the last argument, not empty and not starting with a dash,
+  and the whole command line fits the token start's 1023 UTF-16 code units.
+
+**Assumed, and to be measured on a host.** That Codex reads the override as
+the contract's sandbox, and that `CODEX_ENVIRONMENT_NAMES` suffice for it to
+start and set up that sandbox. Neither is established by this plan.
+
+**Bounds stated here.** The prompt travels on the command line, so its length
+is bounded by the token start's limit; a longer prompt is refused, never
+shortened. Nothing here starts a process, wires the plan into the Codex
+worker, authorizes a run or claims any confinement property.
+
+**Serves.** A governed Codex run whose directories, environment and sandbox
+are the contract's, decided before anything starts.

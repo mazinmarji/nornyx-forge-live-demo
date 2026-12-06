@@ -82,25 +82,25 @@ approvals:
     accountable_authority: architecture_owner
     revision_binding:
       kind: git
-      revision: git:85db2a98a428b71d3233eddc95afd95b2b67f6d7
+      revision: git:3ad59889d69eee8516683d66376341b69c9eaec9
       exact: true
     invalidation_conditions: [revision_change, scope_change]
     expires_at: null
 
 governance_evidence:
   schema: nornyx.governance_evidence.v1
-  subject_revision: git:85db2a98a428b71d3233eddc95afd95b2b67f6d7
+  subject_revision: git:3ad59889d69eee8516683d66376341b69c9eaec9
   records:
     - id: architecture_conformance_report
       type: architecture_evidence
       schema_id: nornyx.architecture_evidence.v1
       producer: {id: tool:check_architecture, type: tool}
       artifact: evidence/architecture_conformance_report.json
-      content_hash: sha256:d8ffc26ca559731b0a0679d2cdbbb13eb0b3a70597e3e42254aabc324baa4125
-      subject_revision: git:85db2a98a428b71d3233eddc95afd95b2b67f6d7
+      content_hash: sha256:1831775d0c6b8bbb914c9ab7486cd5bdee64aa472bdcdb9cd00909e6ee6ee1df
+      subject_revision: git:3ad59889d69eee8516683d66376341b69c9eaec9
       tool: {name: check_architecture, version: "0.3.0"}
-      generated_at: "2026-12-05T20:02:48Z"
-      expires_at: "2027-12-05T20:02:48Z"
+      generated_at: "2026-12-06T07:49:09Z"
+      expires_at: "2027-12-06T07:49:09Z"
       status: pass
       dependencies: []
     - id: independent_review_record
@@ -108,11 +108,11 @@ governance_evidence:
       schema_id: nornyx.governance_evidence.v1
       producer: {id: tool:in_session_inspectors, type: tool}
       artifact: evidence/architecture_independent_review.json
-      content_hash: sha256:cdd5b6432c542b6abdb496a6d5cc9973108bb658e1310989bd08946eb4d02d8b
-      subject_revision: git:85db2a98a428b71d3233eddc95afd95b2b67f6d7
+      content_hash: sha256:63be1f0961e477d30adb009ee214a656730d0f77955489cf5f3012848b59d1fe
+      subject_revision: git:3ad59889d69eee8516683d66376341b69c9eaec9
       tool: {name: in_session_inspectors, version: "0.3.0"}
-      generated_at: "2026-12-05T20:02:48Z"
-      expires_at: "2027-12-05T20:02:48Z"
+      generated_at: "2026-12-06T07:49:09Z"
+      expires_at: "2027-12-06T07:49:09Z"
       status: observed
       dependencies: []
     - id: exception_review_record
@@ -120,11 +120,11 @@ governance_evidence:
       schema_id: nornyx.governance_evidence.v1
       producer: {id: tool:forge_gates, type: tool}
       artifact: evidence/architecture_exception_review.json
-      content_hash: sha256:6ea9fb48473b4a7080c17d8e5822d8f3365c2957ac82239e0e63d4d48b94305d
-      subject_revision: git:85db2a98a428b71d3233eddc95afd95b2b67f6d7
+      content_hash: sha256:75ff6675ea023fad53f233c1f71b7d2d0dede4e83e14c3129bfe3e4609f727e9
+      subject_revision: git:3ad59889d69eee8516683d66376341b69c9eaec9
       tool: {name: forge_gates, version: "0.3.0"}
-      generated_at: "2026-12-05T20:02:48Z"
-      expires_at: "2027-12-05T20:02:48Z"
+      generated_at: "2026-12-06T07:49:09Z"
+      expires_at: "2027-12-06T07:49:09Z"
       status: pass
       dependencies: []
     - id: change_record
@@ -132,11 +132,11 @@ governance_evidence:
       schema_id: nornyx.governance_evidence.v1
       producer: {id: tool:forge_gates, type: tool}
       artifact: evidence/architecture_change_record.json
-      content_hash: sha256:f5647971b7f902bb42d0446afa2488d1af834c46b9b8eda3b85d26fb82521b7b
-      subject_revision: git:85db2a98a428b71d3233eddc95afd95b2b67f6d7
+      content_hash: sha256:18f348eeb1a86dda8ba3c1734e47e0d972e0c979b5dcee4e2c7195baa8775a4e
+      subject_revision: git:3ad59889d69eee8516683d66376341b69c9eaec9
       tool: {name: forge_gates, version: "0.3.0"}
-      generated_at: "2026-12-05T20:02:48Z"
-      expires_at: "2027-12-05T20:02:48Z"
+      generated_at: "2026-12-06T07:49:09Z"
+      expires_at: "2027-12-06T07:49:09Z"
       status: pass
       dependencies: [architecture_conformance_report]
     - id: evidence_manifest
@@ -144,11 +144,11 @@ governance_evidence:
       schema_id: nornyx.governance_evidence.v1
       producer: {id: tool:refresh_governance_evidence, type: tool}
       artifact: evidence/architecture_evidence_manifest.json
-      content_hash: sha256:a9e875f5624641c4b7a2483aa735016702f67f5c978cc3aa99138ef2cabd959c
-      subject_revision: git:85db2a98a428b71d3233eddc95afd95b2b67f6d7
+      content_hash: sha256:2d6e2783827f4c957dd4607190591726cad6f99e0369eabc2a40bffac37a0428
+      subject_revision: git:3ad59889d69eee8516683d66376341b69c9eaec9
       tool: {name: refresh_governance_evidence, version: "0.3.0"}
-      generated_at: "2026-12-05T20:02:48Z"
-      expires_at: "2027-12-05T20:02:48Z"
+      generated_at: "2026-12-06T07:49:09Z"
+      expires_at: "2027-12-06T07:49:09Z"
       status: pass
       dependencies: [architecture_conformance_report, exception_review_record, change_record]
 
@@ -160,13 +160,13 @@ governance_evidence:
         id: system:autonomous_demonstration
         type: system
       artifact: evidence/architecture_approval_record.json
-      content_hash: sha256:78ea7a86bd001fca0a12aa25868460975a844a1c505f12fe7c364621e95b0d72
-      subject_revision: git:85db2a98a428b71d3233eddc95afd95b2b67f6d7
+      content_hash: sha256:fecf742c0c809c530cdd745ea961edd6ab25fb491e436d9f95f20bc33cd75391
+      subject_revision: git:3ad59889d69eee8516683d66376341b69c9eaec9
       tool:
         name: refresh_governance_evidence
         version: 0.3.0
-      generated_at: "2026-12-05T20:02:48Z"
-      expires_at: "2027-12-05T20:02:48Z"
+      generated_at: "2026-12-06T07:49:09Z"
+      expires_at: "2027-12-06T07:49:09Z"
       status: observed
       dependencies: []
     # <<< managed:approval_record
@@ -205,7 +205,7 @@ changes:
       disjoint: true
     revision_binding:
       kind: git
-      revision: git:85db2a98a428b71d3233eddc95afd95b2b67f6d7
+      revision: git:3ad59889d69eee8516683d66376341b69c9eaec9
       exact: true
       scope_hash: sha256:ab029a29f5f1e4876c22c29ae4579ce0360d30e648343ac52c5c2c4a804eb1ee
     approval_invalidated_on: [revision_change, scope_change]
@@ -414,7 +414,7 @@ exceptions:
 
 architecture:
   schema: nornyx.architecture.v1
-  subject_revision: git:85db2a98a428b71d3233eddc95afd95b2b67f6d7
+  subject_revision: git:3ad59889d69eee8516683d66376341b69c9eaec9
   descriptions:
     - id: architecture.overview
       title: Nornyx Forge logical and security architecture
@@ -430,7 +430,7 @@ architecture:
   systems:
     - id: system.forge
       name: Nornyx Forge
-      components: [component.api, component.runtime, component.governance, component.evidence, component.persistence, component.worker_adapter, component.shared_kernel, component.governed_subject, component.nornyx_cli, component.runtime_preparation, component.subject_observation, component.subject_bootstrap, component.app_launcher, component.forge_cli, component.forge_flow, component.forge_authoring, component.forge_probes, component.reviewer_trust, component.project_capsule, component.capsule_store, component.experience, component.experience_build, component.provider_contract, component.providers, component.codex_worker, component.governance_rendering, component.forge_onboarding, component.experience_sharing, component.brd_authoring, component.experience_journey, component.windows_runtime, component.control_plane_session, component.produced_app_manifest, component.produced_app_handoff, component.provider_gate, component.gate_release_model, component.gate_handoff, component.plain_reasons, component.journey_receipt, component.source_provenance, component.review_verdict, component.contract_truth, component.governed_run_acceptance, component.executor_contract, component.executor_preflight, component.executor_observer, component.pe_imports, component.executor_preflight_run, component.executor_launch, component.executor_launcher, component.executor_windows_launch, component.executor_stub]
+      components: [component.api, component.runtime, component.governance, component.evidence, component.persistence, component.worker_adapter, component.shared_kernel, component.governed_subject, component.nornyx_cli, component.runtime_preparation, component.subject_observation, component.subject_bootstrap, component.app_launcher, component.forge_cli, component.forge_flow, component.forge_authoring, component.forge_probes, component.reviewer_trust, component.project_capsule, component.capsule_store, component.experience, component.experience_build, component.provider_contract, component.providers, component.codex_worker, component.governance_rendering, component.forge_onboarding, component.experience_sharing, component.brd_authoring, component.experience_journey, component.windows_runtime, component.control_plane_session, component.produced_app_manifest, component.produced_app_handoff, component.provider_gate, component.gate_release_model, component.gate_handoff, component.plain_reasons, component.journey_receipt, component.source_provenance, component.review_verdict, component.contract_truth, component.governed_run_acceptance, component.executor_contract, component.executor_preflight, component.executor_observer, component.pe_imports, component.executor_preflight_run, component.executor_launch, component.executor_launcher, component.executor_windows_launch, component.executor_stub, component.executor_codex]
   components:
     - id: component.api
       name: FastAPI and dashboard boundary
@@ -840,6 +840,19 @@ architecture:
       canonical: true
       modules: [module.executor_stub]
       depends_on: []
+    # The Codex provider under an executor contract: an admitted contract and
+    # one Codex run's inputs in, the run's launch plan out -- the provider's
+    # form, its argument vector with --cd naming the run's workspace, and
+    # CODEX_HOME naming the run's home -- or every reason it is refused. Pure
+    # domain: it reads no host and starts nothing.
+    - id: component.executor_codex
+      name: Executor Codex run plan
+      system: system.forge
+      layer: layer.domain
+      bounded_context: context.operations
+      canonical: true
+      modules: [module.executor_codex]
+      depends_on: [component.executor_contract, component.executor_launch]
     - id: component.review_verdict
       name: Review-worker verdict contract
       system: system.forge
@@ -1220,6 +1233,11 @@ architecture:
       component: component.executor_stub
       layer: layer.adapter
       depends_on: []
+    - id: module.executor_codex
+      name: nornyx_forge.executor_codex
+      component: component.executor_codex
+      layer: layer.domain
+      depends_on: [module.executor_contract, module.executor_launch]
     - id: module.review_verdict
       name: nornyx_forge.review_verdict
       component: component.review_verdict
@@ -1501,9 +1519,9 @@ architecture_evidence:
     tool: scripts/check_architecture.py
     tool_version: "0.3.0"
     status: pass
-    subject_revision: git:85db2a98a428b71d3233eddc95afd95b2b67f6d7
-    generated_at: "2026-12-05T20:02:48Z"
-    expires_at: "2027-12-05T20:02:48Z"
+    subject_revision: git:3ad59889d69eee8516683d66376341b69c9eaec9
+    generated_at: "2026-12-06T07:49:09Z"
+    expires_at: "2027-12-06T07:49:09Z"
     violations: []
     artifact: evidence/architecture_conformance_report.json
-    artifact_sha256: sha256:d8ffc26ca559731b0a0679d2cdbbb13eb0b3a70597e3e42254aabc324baa4125
+    artifact_sha256: sha256:1831775d0c6b8bbb914c9ab7486cd5bdee64aa472bdcdb9cd00909e6ee6ee1df

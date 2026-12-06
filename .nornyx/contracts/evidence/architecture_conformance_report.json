@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-05T20:02:48Z",
-  "governed_input_digest": "sha256:add4fba6e273affd8de12a7f1b1ff7319f0e26036813288d1ee5d3111004bdcf",
+  "generated_at": "2026-12-06T07:49:09Z",
+  "governed_input_digest": "sha256:7f6158f9c22cd1b35cf61fb2f9d3ffbbe2a39ebf4d0bc515b5e149da4fad7158",
   "producer": "scripts/check_architecture.py",
   "report": {
     "checks": [
@@ -35,6 +35,7 @@
       "nornyx_forge.control_plane_session",
       "nornyx_forge.development_flow",
       "nornyx_forge.evidence",
+      "nornyx_forge.executor_codex",
       "nornyx_forge.executor_contract",
       "nornyx_forge.executor_launch",
       "nornyx_forge.executor_launcher",
@@ -93,6 +94,7 @@
       "module.contract_truth",
       "module.control_plane_session",
       "module.evidence",
+      "module.executor_codex",
       "module.executor_contract",
       "module.executor_launch",
       "module.executor_launcher",
@@ -152,5 +154,5 @@
     "violations": []
   },
   "schema": "nornyx.forge.architecture_report.v1",
-  "subject_revision": "git:85db2a98a428b71d3233eddc95afd95b2b67f6d7"
+  "subject_revision": "git:3ad59889d69eee8516683d66376341b69c9eaec9"
 }
