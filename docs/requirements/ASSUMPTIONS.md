@@ -9170,3 +9170,79 @@ serving process and is gone after a restart.
 
 **Serves.** A person whose build failed is told, in plain words, which check
 stopped it and which requirement the tests do not cover.
+
+## A-065 A Codex run under an executor contract names the run's own workspace and home and the contract's sandbox; that Codex needs nothing more is measured, not assumed
+
+**The defect.** The Codex worker built its argument vector with `--cd`
+naming Forge's own workspace, inherited `CODEX_HOME` (or its absence) from
+Forge's environment, and left the Windows sandbox to whatever Codex's
+configuration file held. Started under an executor contract, that vector
+would name a directory the run does not own, a home outside the run's state
+and a sandbox the contract does not choose.
+
+**The rule now.** `executor_codex.plan_codex` turns an admitted contract and
+one run's inputs into a launch plan, or refuses with every reason:
+- the contract's backend is Codex's elevated sandbox, and the run says so on
+  Codex's command line (`-c windows.sandbox="elevated"`); the sandbox mode is
+  `read-only` or `workspace-write`, never the mode that turns it off;
+- the provider is either Codex's own executable or Node with the package's
+  bootstrap script first, a provisioned file the runner's rule requires it to
+  read; the image is the contract's either way;
+- `--cd` and the working directory name the contract's run workspace, and
+  `CODEX_HOME` its run home: two run directories, neither inside the other;
+- the contract names every variable in `CODEX_ENVIRONMENT_NAMES`; the run
+  supplies each value but `CODEX_HOME`, which comes from the home object;
+- the prompt is the last argument, not empty and not starting with a dash,
+  and the whole command line fits the token start's 1023 UTF-16 code units.
+
+`CODEX_ENVIRONMENT_NAMES` includes `SystemDrive`: Windows expands the
+ProgramData known folder's stored location through it, and without it that
+folder does not resolve, as the launch platform's Windows tests measure.
+
+**Checked in the hosted Windows job.** The job places the public Codex 0.169.0
+package from the npm registry, each archive refused unless its SHA-256 is the
+pinned one and the executable and bootstrap script checked against their own
+digests, with no credential. As a temporary account with the batch logon
+right alone, in its own private station, Codex then reports its version in
+both forms, from a plan `plan_codex` made, with exactly
+`CODEX_ENVIRONMENT_NAMES` in its environment
+(`tests/test_executor_codex_windows.py`). A failure there fails the job.
+
+**Codex's desktop contract, measured in the same job.** Read from the pinned
+version's source: the elevated sandbox points its confined command at a
+desktop it names in the interactive window station, `Winsta0`, whatever its
+caller's station. The job runs `codex sandbox` with the elevated sandbox, as
+its own elevated user, on a command that loads user32 and ole32 (the stub
+provider): once directly, with an ordinary Windows environment, and then from
+plans `plan_codex` made, with exactly `CODEX_ENVIRONMENT_NAMES`, under each
+desktop policy. Codex's automatic setup makes its sandbox accounts and their
+network rules on that disposable runner in a setup run, which is recorded and
+not judged. The test requires the command to run where the caller's station
+is the interactive one, and not to run in a private station; a newer version
+changes the pin and fails the test until its source is read again. Every run
+has the run's own profile and TEMP: Codex's setup grants its sandbox users
+read on each entry of the caller's `USERPROFILE`.
+
+**A first run in a fresh home can fail, measured.** The first hosted run
+of this test made its first run directly, with the job's own profile, and
+Codex's runner failed to start in the workspace with `ERROR_DIRECTORY`
+(267); the two launcher runs from the interactive station that followed it,
+in the same home and workspace, ran on their desktop. From
+the source, two causes fit and the run did not separate them: Codex starts
+the helper that grants its sandbox users read on the working directory
+without waiting for it, and that run's profile-wide grants were the ones
+being made. The test now waits for the helper's mutex to clear after its
+setup run. A flow that runs Codex has to set its home up, and let that
+helper finish, before the run it relies on.
+
+**Still assumed.** That the elevated sandbox set up on the runner behaves as
+it would where it was provisioned instead of set up in the run: a sealed
+setup copied into a fresh home is not exercised here.
+
+**Bounds stated here.** The prompt travels on the command line, so its length
+is bounded by the token start's limit; a longer prompt is refused, never
+shortened. Nothing here starts a process, wires the plan into the Codex
+worker, authorizes a run or claims any confinement property.
+
+**Serves.** A governed Codex run whose directories, environment and sandbox
+are the contract's, decided before anything starts.

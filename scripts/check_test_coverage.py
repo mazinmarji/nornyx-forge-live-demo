@@ -64,6 +64,17 @@ _TEMPORARY_ACCOUNT = (
     "tests/test_executor_windows_launch.py and refuses a skip, so the real batch logon, "
     "token, profile, desktop and start run there, under every desktop policy."
 )
+_CODEX_PACKAGE = (
+    "All four run the pinned public Codex package, which only a GitHub-hosted runner job "
+    "that places it and sets NORNYX_FORGE_CODEX_PACKAGE runs: one checks the placed bytes, "
+    "two have Codex report its version as a temporary local account, which that job alone "
+    "may make, and one runs Codex's elevated sandbox, whose setup makes accounts on that "
+    "disposable runner. Anywhere else nothing is fetched or started and all four skip. The "
+    "property is not weakened: the windows-runtime CI job places the package, sets both "
+    "variables, runs tests/test_executor_codex_windows.py and refuses a skip, and placing a "
+    "package -- every refusal -- runs on every platform on synthetic archives in the same "
+    "module."
+)
 _IMAGES_ON_WINDOWS = (
     "Windows is the SUBJECT of all three: they read the import tables of this interpreter's "
     "own executable, runtime library and extension modules, and of the system's kernel32 and "
@@ -397,6 +408,16 @@ EXPECTED_SKIPS = {
         _TEMPORARY_ACCOUNT,
     "tests/test_executor_windows_launch.py::test_windows_a_wrong_password_fails_at_the_logon_and_holds_nothing":
         _TEMPORARY_ACCOUNT,
+    # The pinned public Codex package. The windows-runtime CI job places it,
+    # runs tests/test_executor_codex_windows.py and refuses a skip.
+    "tests/test_executor_codex_windows.py::test_windows_the_placed_package_holds_the_pinned_bytes":
+        _CODEX_PACKAGE,
+    "tests/test_executor_codex_windows.py::test_windows_codex_reports_its_version_with_the_contracts_environment":
+        _CODEX_PACKAGE,
+    "tests/test_executor_codex_windows.py::test_windows_codex_through_node_reports_its_version_with_the_contracts_environment":
+        _CODEX_PACKAGE,
+    "tests/test_executor_codex_windows.py::test_windows_codex_sandbox_runs_a_desktop_command_only_from_the_interactive_station":
+        _CODEX_PACKAGE,
 }
 
 
@@ -1701,6 +1722,22 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # start real processes as this process's own user, and two as a temporary
     # account, declared skips elsewhere. 22 collected, floor at band(22) = 20.
     "tests/test_executor_windows_launch.py": 20,
+    # The Codex run plan: the binary and Node forms, --cd and the working
+    # directory naming the run's workspace, CODEX_HOME the run's home, the
+    # elevated sandbox on Codex's command line, and every refusal -- another
+    # backend, a bootstrap the runner does not read, a workspace and home that
+    # are not two separate run directories, a third sandbox mode, a prompt
+    # Codex would not read as one, a missing name, a supplied CODEX_HOME and
+    # a command line past the token start's limit. 36 collected, floor at
+    # band(36) = 33; nothing in it skips.
+    "tests/test_executor_codex.py": 33,
+    # The pinned public Codex package: the pins and placing a package on
+    # synthetic archives, on every platform; and four Windows tests that
+    # only the windows-runtime job runs -- the placed bytes, Codex's version
+    # in both forms as a temporary account, and Codex's sandbox under each
+    # desktop policy -- declared skips elsewhere. 10 collected, floor at
+    # band(10) = 9.
+    "tests/test_executor_codex_windows.py": 9,
 }
 
 # Raised again, from 1120, when round-3 remediation took the suite to 1255 and
@@ -3022,14 +3059,39 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # refused a desktop made beforehand under its name), and two need a temporary
 # account that only the windows-runtime job makes. That job runs the module and refuses a skip.
 #
+# THE CODEX RUN PLAN ADDS ONE MODULE, measured from a fresh collection of
+# this tree: tests/test_executor_codex.py, 35 collected, floor band(35) = 32.
+# 7994 collect across 164 modules; the module-floor sum rises by 32 to 7275
+# and the aggregate follows to 7283, keeping the same 8 above it; band(n)
+# 7164 -> 7195, the room below what collects 708 -> 711, and the slack the
+# bands grant 716 -> 719. NO SKIP IS ADDED: the plan reads no host.
+#
+# THE PINNED CODEX PACKAGE ADDS ONE MODULE, measured from a fresh collection
+# of this tree: tests/test_executor_codex_windows.py, 9 collected, floor
+# band(9) = 9; and tests/test_executor_codex.py grows 35 -> 36 (SystemDrive
+# among the names a Codex run needs), floor band(36) = 33. 8004 collect
+# across 165 modules; the module-floor sum rises by 10 to 7285 and the
+# aggregate follows to 7293, keeping the same 8 above it; band(n) 7195 ->
+# 7204, the room below what collects stays 711, and the slack the bands grant
+# stays 719. THREE SKIPS ARE DECLARED: the package's three Windows tests,
+# which only the windows-runtime job runs, and it refuses a skip.
+#
+# CODEX'S SANDBOX JOINS THAT MODULE, measured from a fresh collection of this
+# tree: tests/test_executor_codex_windows.py grows 9 -> 10, floor band(10) =
+# 9, unchanged. 8005 collect across 165 modules; the module-floor sum stays
+# 7285 and the aggregate stays 7293; band(n) 7204 -> 7205, the room below
+# what collects 711 -> 712, and the slack the bands grant 719 -> 720. ONE
+# SKIP IS DECLARED: the sandbox test, which only the windows-runtime job
+# runs.
+#
 # (rows below):
 #
-#     collected across tests/     7959   (163 modules)
-#     sum of the module floors    7243
-#     band(7959) = ceil(0.9*n)    7164
-#     MINIMUM_COLLECTED           7251
+#     collected across tests/     8005   (165 modules)
+#     sum of the module floors    7285
+#     band(8005) = ceil(0.9*n)    7205
+#     MINIMUM_COLLECTED           7293
 #     above the module sum          8
-#     below what collects         708
+#     below what collects         712
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3251,7 +3313,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 716 in total, and the aggregate refuses
+# per-module bands already grant 720 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3520,7 +3582,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7251
+MINIMUM_COLLECTED = 7293
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
@@ -3829,6 +3891,8 @@ REQUIRED_MODULES = (
     "tests/test_executor_launch.py",
     "tests/test_executor_launcher.py",
     "tests/test_executor_windows_launch.py",
+    "tests/test_executor_codex.py",
+    "tests/test_executor_codex_windows.py",
 )
 
 

@@ -1188,6 +1188,12 @@ forbidden = {
         "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
         "tempfile", "urllib",
     },
+    # The Codex run plan decides a Codex start as data: it reads no host,
+    # opens no file and starts nothing.
+    "src/nornyx_forge/executor_codex.py": {
+        "subprocess", "multiprocessing", "runpy", "importlib", "socket", "shutil",
+        "tempfile", "urllib", "ctypes", "os", "pathlib", "io",
+    },
 }
 for relative, banned in forbidden.items():
     path = ROOT / relative
