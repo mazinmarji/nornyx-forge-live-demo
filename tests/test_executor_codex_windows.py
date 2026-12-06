@@ -415,7 +415,7 @@ def test_windows_codex_sandbox_runs_a_desktop_command_only_from_the_interactive_
                         password=Secret("unused"), platform=OwnUser())
         cell = _result(record)
         cell["caller_station"] = caller_station[policy]
-        cell["started"] = "create_suspended" in [s.name for s in record.steps if s.ok]
+        cell["resumed"] = "resume" in [s.name for s in record.steps if s.ok]
         cell["stub"] = _stub_report(cell["stdout"])
         cells[policy] = cell
     cells["home_final"] = _home_state(dirs["home"])
@@ -428,11 +428,15 @@ def test_windows_codex_sandbox_runs_a_desktop_command_only_from_the_interactive_
     for policy in SANDBOX_POLICIES:
         cell = cells[policy]
         assert cell["problems"] == [] and cell["teardown_complete"], matrix
-        if not cell["started"]:
-            continue
+        # Every policy's launch reaches Codex and Codex exits: a launch that
+        # fails at its desktop or its process records a failed step, not a
+        # problem, and must not leave its policy unjudged.
+        assert cell["resumed"] and cell["failed_step"] is None, (policy, matrix)
+        assert cell["outcome"] == "exited", (policy, matrix)
         if cell["caller_station"] == INTERACTIVE_STATION:
             assert _ran_on_its_desktop(cell), (policy, matrix)
         elif policy == "private_station":
+            # The negative case is measured only if the confined command
+            # itself started there and then could not use its desktop.
             assert not _ran_on_its_desktop(cell), (policy, matrix)
-    assert any(cells[p]["started"] and cells[p]["caller_station"] == INTERACTIVE_STATION
-               for p in SANDBOX_POLICIES), matrix
+            assert f'{stub.name}", line ' in cell["stderr"], (policy, matrix)

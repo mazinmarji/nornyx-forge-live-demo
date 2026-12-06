@@ -45,12 +45,12 @@
       "type": "architecture_change"
     }
   ],
-  "generated_at": "2026-12-06T08:50:41Z",
-  "governed_input_digest": "sha256:0d132fea72cab4395258388648047acf9efe3d26065d5cb0774b084d2fe3e94a",
+  "generated_at": "2026-12-06T09:00:51Z",
+  "governed_input_digest": "sha256:968b3ec134aa81e9d89f0c7b3b2220a2ca790fc32e865920df299f41f43b7863",
   "highest_declared_architecture_impact": "minor",
   "highest_open_declared_architecture_impact": "minor",
   "impact_rule": "highest_declared_architecture_impact is the highest impacts.architecture (none < minor < major < critical) over every changes: entry of the architecture contract, whatever its status, and none when the contract declares no entry. highest_open_declared_architecture_impact is the same maximum over the entries whose status is not terminal; terminal means that Nornyx's change lifecycle has no transition out of the status, which is true of closed only. Both values describe the contract's register of declared changes, not the impact of the commit that carries this record. Each entry's status and impact are what its author declared; this record reports them and verifies neither.",
   "schema": "nornyx.forge.change_record.v2",
   "statement": "The architecture contract declares 4 change entries: architecture.nornyx_forge_demo (proposed, architecture impact none); architecture.windows_payload_module (proposed, architecture impact minor); architecture.canonical_text_rule (proposed, architecture impact none); architecture.provider_gate_module (proposed, architecture impact minor). The highest declared architecture impact is minor. Among the entries that are not closed, it is minor. This record reports the changes: entries of the architecture contract as declared. It does not verify a declared status or impact: an entry may be declared closed in the change that introduces it. The open value trusts each entry's declared status, including a closure and the evidence it cites; this record does not check closure evidence. It keeps no history: an entry removed from the contract, or one whose declared impact is lowered, stops counting, so both values can fall. It does not compare the declared architecture between revisions, so it cannot detect an architecture change that no entry declares, or a change declared in another contract. It does not check that the evidence an entry's approval or separation-of-duties policy requires has been produced. Entries naming an approval that requires independent_review_record: architecture.nornyx_forge_demo names ArchitectureAuthority and lists it among its own required evidence; architecture.windows_payload_module names ArchitectureAuthority and lists it among its own required evidence; architecture.canonical_text_rule names ArchitectureAuthority and lists it among its own required evidence; architecture.provider_gate_module names ArchitectureAuthority and lists it among its own required evidence. Whether a passing independent_review_record exists is not shown here.",
-  "subject_revision": "git:cedb4831542702b157c7486a96c6a3fa8ced6c3f"
+  "subject_revision": "git:e64aa854950289b58753aa02de7520b04031e671"
 }
