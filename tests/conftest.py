@@ -308,10 +308,34 @@ def writes_the_checkout(nodeid: str) -> bool:
     return path in TREE_WRITING_MODULES or name in TREE_WRITING_TESTS.get(path, ())
 
 
+#: The demonstration store. Importing `demo_app.main` creates it when it is
+#: missing (`demo_app.main.STORE`); git ignores it.
+DEMO_STORE = Path(".nornyx") / "demo-data.json"
+
+
+def _runs_workers(config) -> bool:
+    """Whether this process is the one that starts pytest-xdist workers."""
+    return not hasattr(config, "workerinput") and bool(
+        getattr(config.option, "numprocesses", None))
+
+
+def _make_the_demonstration_store(root: Path) -> None:
+    """Create the store as the application would; one that exists is left alone."""
+    from demo_app.store import JsonStore  # noqa: PLC0415
+
+    JsonStore(root / DEMO_STORE)
+
+
 def pytest_configure(config):
     config.addinivalue_line(
         "markers", f"{TREE_WRITER_MARKER}: writes inside the checkout; never "
         "run alongside another test")
+    # On a fresh checkout the first worker to import the application creates
+    # the store. The worker guard then fails every test running on any worker
+    # at that moment, and two workers importing at once write one temporary
+    # file. Made once here, before any worker starts. A serial run is unchanged.
+    if _runs_workers(config):
+        _make_the_demonstration_store(ROOT)
 
 
 def pytest_collection_modifyitems(config, items):

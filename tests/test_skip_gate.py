@@ -1332,6 +1332,49 @@ def test_the_worker_guard_still_reports_an_entry_changed_beside_a_new_cache(
     assert str(package) in conftest._changed_in_checkout(since, tmp_path, listings)
 
 
+@pytest.mark.parametrize(("option", "worker", "expected"), [
+    (4, False, True),
+    ("auto", False, True),
+    (0, False, False),
+    (None, False, False),
+    (4, True, False),
+], ids=["controller-4", "controller-auto", "no-workers", "no-xdist", "a-worker"])
+def test_only_the_process_that_starts_workers_makes_the_store(option, worker, expected):
+    """A serial run and the workers themselves leave the checkout to the tests."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    import conftest  # noqa: PLC0415
+
+    config = SimpleNamespace(option=SimpleNamespace(numprocesses=option))
+    if worker:
+        config.workerinput = {}
+    assert conftest._runs_workers(config) is expected
+
+
+def test_the_store_is_made_as_the_application_makes_it(tmp_path: Path):
+    """Missing, it is created empty; present, it is not touched."""
+    import json  # noqa: PLC0415
+
+    import conftest  # noqa: PLC0415
+
+    conftest._make_the_demonstration_store(tmp_path)
+    store = tmp_path / conftest.DEMO_STORE
+    assert json.loads(store.read_text(encoding="utf-8")) == {"cases": {}}
+
+    store.write_text('{"cases": {"c": {}}}', encoding="utf-8")
+    conftest._make_the_demonstration_store(tmp_path)
+    assert store.read_text(encoding="utf-8") == '{"cases": {"c": {}}}'
+
+
+def test_the_harness_names_the_store_the_application_makes():
+    """If the application's store moved, the harness would make the wrong file."""
+    import conftest  # noqa: PLC0415
+
+    from demo_app import main  # noqa: PLC0415
+
+    assert main.STORE.path == conftest.ROOT / conftest.DEMO_STORE
+
+
 def test_on_workers_the_census_is_two_disjoint_parts_of_one_suite(tmp_path: Path):
     """The marker and its negation, so every test is in exactly one part; the
     checkout writers alone and without workers."""

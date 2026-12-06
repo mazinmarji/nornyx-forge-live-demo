@@ -1493,8 +1493,9 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # 43 collected after the PR-16 executor-control identities were added,
     # floor at band(43) = 39; 62 after the `--workers` option, its
     # refusals, the partition and the worker guard's byte-code-cache rule,
-    # floor at band(62) = 56.
-    "tests/test_skip_gate.py": 56,
+    # floor at band(62) = 56; 69 after the store made before the workers
+    # start, floor at band(69) = 63.
+    "tests/test_skip_gate.py": 63,
     "tests/test_documented_claims.py": 144,
     "tests/test_claim_surface_boundary.py": 8,
     "tests/test_process_execution_spellings.py": 22,
@@ -3115,12 +3116,21 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # band(n) 7231 -> 7248, the room below what collects 714 -> 716, and the
 # slack the bands grant 722 -> 724. NO SKIP IS ADDED.
 #
+# THE STORE IS MADE BEFORE THE WORKERS START, measured from a fresh
+# collection of this tree: tests/test_skip_gate.py grows 62 -> 69 (which
+# process makes the demonstration store, in five cases; the store made as the
+# application makes it; the harness naming the application's store), floor
+# band(69) = 63. 8060 collect across 166 modules; the module-floor sum rises
+# by 7 to 7336 and the aggregate follows to 7344, keeping the same 8 above
+# it; band(n) 7248 -> 7254, the room below what collects stays 716, and the
+# slack the bands grant stays 724. NO SKIP IS ADDED.
+#
 # (rows below):
 #
-#     collected across tests/     8053   (166 modules)
-#     sum of the module floors    7329
-#     band(8053) = ceil(0.9*n)    7248
-#     MINIMUM_COLLECTED           7337
+#     collected across tests/     8060   (166 modules)
+#     sum of the module floors    7336
+#     band(8060) = ceil(0.9*n)    7254
+#     MINIMUM_COLLECTED           7344
 #     above the module sum          8
 #     below what collects         716
 #
@@ -3613,7 +3623,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7337
+MINIMUM_COLLECTED = 7344
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
