@@ -1321,6 +1321,13 @@ class ApprovalLedger:
     UNREADABLE = "APPROVAL_LEDGER_UNREADABLE"
     UNWRITABLE = "APPROVAL_LEDGER_UNWRITABLE"
 
+    #: How long a connection waits for another's lock before it reports
+    #: contention: the `sqlite3.connect` timeout and the `busy_timeout`, on
+    #: the ledger and on its witness alike, so a reader never gives up
+    #: sooner than a writer. Only tests that hold a lock on purpose shorten
+    #: it, so that they do not sit through the full wait.
+    LOCK_WAIT_SECONDS = 30
+
     @classmethod
     def provision(cls, path: Path, *, established_at: str | None = None) -> ApprovalLedger:
         """Create the ledger. Explicit, and never reached from the boundary.
@@ -1392,10 +1399,10 @@ class ApprovalLedger:
             broken_mark = True
         elif ledger_mark.is_file():
             try:
-                with closing(sqlite3.connect(ledger_mark, timeout=30)) as check:
+                with closing(sqlite3.connect(ledger_mark, timeout=cls.LOCK_WAIT_SECONDS)) as check:
                     check.execute("SELECT value FROM high_water").fetchall()
             except sqlite3.Error:
-                with closing(sqlite3.connect(location, timeout=30)) as led:
+                with closing(sqlite3.connect(location, timeout=cls.LOCK_WAIT_SECONDS)) as led:
                     try:
                         held = int(led.execute(
                             "SELECT count(*) FROM consumed_approvals"
@@ -1407,7 +1414,7 @@ class ApprovalLedger:
             try:
                 staging = Path(str(ledger_mark) + ".provisioning")
                 staging.unlink(missing_ok=True)
-                with closing(sqlite3.connect(staging, timeout=30)) as mark:
+                with closing(sqlite3.connect(staging, timeout=cls.LOCK_WAIT_SECONDS)) as mark:
                     # ROLLBACK JOURNAL, NOT WAL, AND DURABLE. See
                     # `ROLLBACK_JOURNAL_MODES`: this is what lets the witness
                     # and the ledger commit as one unit later.
@@ -1433,7 +1440,7 @@ class ApprovalLedger:
                     f"{location} could not be created, so this ledger cannot "
                     f"record how much history it holds: {exc}"
                 ) from exc
-        connection = sqlite3.connect(location, timeout=30, isolation_level=None)
+        connection = sqlite3.connect(location, timeout=cls.LOCK_WAIT_SECONDS, isolation_level=None)
         try:
             # WAL WAS HERE, AND WAL IS THE REASON A7-P1-2 EXISTED.
             #
@@ -1623,6 +1630,10 @@ class ApprovalLedger:
     def available(self) -> bool:
         return not self.unavailable_reason
 
+    def _lock_wait_ms(self) -> int:
+        """`LOCK_WAIT_SECONDS` as the whole milliseconds `busy_timeout` takes."""
+        return int(self.LOCK_WAIT_SECONDS * 1000)
+
     def _connect(self) -> sqlite3.Connection:
         # `mode=rw`, NOT the default. `sqlite3.connect(path)` CREATES the file,
         # so the point-of-use creation this class removed came back in a second
@@ -1634,7 +1645,7 @@ class ApprovalLedger:
         # A-014's "the boundary opens it and never creates it".
         connection = sqlite3.connect(
             f"file:{self.path.as_posix()}?mode=rw", uri=True,
-            timeout=30, isolation_level=None,
+            timeout=self.LOCK_WAIT_SECONDS, isolation_level=None,
         )
         # THE JOURNAL MODE IS NOT SET HERE ANY MORE, and that is the point.
         #
@@ -1653,7 +1664,7 @@ class ApprovalLedger:
         # about surviving a crash and NORMAL acknowledges a commit before it is
         # durable.
         connection.execute("PRAGMA synchronous=FULL")
-        connection.execute("PRAGMA busy_timeout=30000")
+        connection.execute(f"PRAGMA busy_timeout={self._lock_wait_ms()}")
         return connection
 
     @contextmanager
@@ -2531,7 +2542,7 @@ class ApprovalLedger:
             )
         try:
             with closing(
-                sqlite3.connect(self.watermark_path, timeout=30)
+                sqlite3.connect(self.watermark_path, timeout=self.LOCK_WAIT_SECONDS)
             ) as conn:
                 # THE READER'S CONTENTION SETTINGS MATCH THE WRITER'S.
                 #
@@ -2543,7 +2554,7 @@ class ApprovalLedger:
                 # outstanding approval. A review held a `BEGIN EXCLUSIVE` and
                 # measured a legitimate first-ever grant refused after 7.5s
                 # with LEDGER_CONTINUITY_UNKNOWN. Contention is not tampering.
-                conn.execute("PRAGMA busy_timeout=30000")
+                conn.execute(f"PRAGMA busy_timeout={self._lock_wait_ms()}")
                 # THE SIDECAR IS AS LOAD-BEARING AS THE LEDGER AND HAD NO
                 # STRUCTURE CHECK AT ALL.
                 #
@@ -2741,8 +2752,8 @@ class ApprovalLedger:
         another connection's update of the same row.
         """
         try:
-            with closing(sqlite3.connect(self.watermark_path, timeout=30)) as conn:
-                conn.execute("PRAGMA busy_timeout=30000")
+            with closing(sqlite3.connect(self.watermark_path, timeout=self.LOCK_WAIT_SECONDS)) as conn:
+                conn.execute(f"PRAGMA busy_timeout={self._lock_wait_ms()}")
                 conn.execute(
                     "CREATE TABLE IF NOT EXISTS high_water"
                     " (id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL)"
