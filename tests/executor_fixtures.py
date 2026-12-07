@@ -63,13 +63,14 @@ IMAGES = {path: build_image(static, delayed) for path, (static, delayed) in FILE
 def passing_token(user_sid: str = RUNNER, logon_sid: str = "S-1-5-5-0-777",
                   **overrides: Any) -> TokenFacts:
     """A token every check of `judge_token` passes: a batch logon at Medium
-    integrity, of the default elevation type, with no linked token, holding
-    Users, the batch group and its logon SID, each enabled."""
+    integrity, of the default elevation type, with no linked token, in
+    session 0, holding Users, the batch group and its logon SID, each
+    enabled."""
     attributes = ((BATCH_LOGON_SID, 0x7), ("S-1-5-32-545", 0x7), (logon_sid, 0xC0000007))
     facts = TokenFacts(user_sid=user_sid, logon_sid=logon_sid,
                        groups=frozenset(s for s, _ in attributes), elevated=False,
                        integrity_rid=0x2000, group_attributes=tuple(sorted(attributes)),
-                       elevation_type=1, linked_token=False)
+                       elevation_type=1, linked_token=False, session_id=0)
     return dataclasses.replace(facts, **overrides)
 
 

@@ -1722,9 +1722,10 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # parse, the command line measured in UTF-16 code units, the token
     # judged before it is used on every fact it carries, an unread fact
     # refused, the process's token judged alike and held to the logon's, the
-    # SIDs a plan observes, and an observation's completeness. 97 collected,
-    # floor at band(97) = 88; nothing in it skips.
-    "tests/test_executor_launch.py": 88,
+    # SIDs a plan observes, and an observation's completeness, and a token
+    # whose session was not read refused. 98 collected, floor at band(98) =
+    # 89; nothing in it skips.
+    "tests/test_executor_launch.py": 89,
     # The launcher, against a platform that records every call: the start's
     # order, the process's token judged while it is suspended, the observer
     # spanning the run, teardown of exactly what exists on every path, and
@@ -3175,12 +3176,22 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # windows-runtime job runs the module and refuses a skip, and its floor moves
 # 984 -> 1014: its sixteen modules now carry 1020.
 #
+# THE TOKEN'S SESSION IS READ AND RECORDED, measured from a fresh collection
+# of this tree: tests/test_executor_launch.py grows 97 -> 98 (a token whose
+# session was not read is refused), floor band(98) = 89. 8129 collect across
+# 167 modules; the module-floor sum rises by 1 to 7398 and the aggregate
+# follows to 7406, keeping the same 8 above it; band(n) 7316 -> 7317, the
+# room below what collects stays 723, and the slack the bands grant stays
+# 731. NO SKIP IS ADDED: the Windows reading joins a Windows test that
+# already runs. The windows-runtime job's floor moves 1014 -> 1015: its
+# sixteen modules now carry 1021.
+#
 # (rows below):
 #
-#     collected across tests/     8128   (167 modules)
-#     sum of the module floors    7397
-#     band(8128) = ceil(0.9*n)    7316
-#     MINIMUM_COLLECTED           7405
+#     collected across tests/     8129   (167 modules)
+#     sum of the module floors    7398
+#     band(8129) = ceil(0.9*n)    7317
+#     MINIMUM_COLLECTED           7406
 #     above the module sum          8
 #     below what collects         723
 #
@@ -3673,7 +3684,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7405
+MINIMUM_COLLECTED = 7406
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the

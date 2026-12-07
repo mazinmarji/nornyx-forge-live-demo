@@ -5,8 +5,8 @@ WHAT THIS IS. `WindowsLaunchPlatform` implements the launcher's
   logon          LogonUserW, as a batch logon of a local account;
   token facts    GetTokenInformation: the user, every group with its
                  attributes, the logon SID, the integrity level, the
-                 elevation, the elevation type and whether a linked token
-                 exists; of the logon's token and, through
+                 elevation, the elevation type, whether a linked token
+                 exists and the Windows session; of the logon's token and, through
                  OpenProcessToken, of the suspended process's own;
   profile        LoadUserProfileW, UnloadUserProfile and DeleteProfileW;
   desktop        the station and desktop the plan's policy names, each made
@@ -358,10 +358,12 @@ def token_facts_of(token: Any) -> TokenFacts:
         linked = _token_bytes(w, token, 19)  # TokenLinkedToken: a handle to it
         _close(w, w.HANDLE.from_buffer(linked).value)
         linked_token = True
+    session_id = int(w.DWORD.from_buffer(_token_bytes(w, token, 12)).value)  # TokenSessionId
     return TokenFacts(user_sid=user_sid, logon_sid=logon_sid, groups=frozenset(groups),
                       elevated=elevated, integrity_rid=integrity_rid,
                       group_attributes=tuple(sorted(attributes)),
-                      elevation_type=elevation_type, linked_token=linked_token)
+                      elevation_type=elevation_type, linked_token=linked_token,
+                      session_id=session_id)
 
 
 def _creator_elevated(w: Any) -> bool:

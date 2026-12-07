@@ -543,7 +543,8 @@ def test_windows_the_stub_starts_in_its_job_under_each_desktop_policy(tmp_path, 
 def test_windows_every_fact_of_a_token_is_read():
     facts = _own_token_facts(WindowsLaunchPlatform()._w)
     assert None not in (facts.integrity_rid, facts.group_attributes, facts.elevation_type,
-                        facts.linked_token)
+                        facts.linked_token, facts.session_id)
+    assert facts.session_id == _process_session(os.getpid())
     assert facts.elevation_type in (1, 2, 3)
     assert facts.linked_token is (facts.elevation_type != 1)
     assert facts.groups == {s for s, a in facts.group_attributes if a & 0x4}
