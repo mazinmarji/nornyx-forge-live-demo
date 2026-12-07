@@ -39,7 +39,10 @@ SID; is below High integrity; is not elevated; has the default elevation type
 and no linked token, as a structurally non-administrator account's token has;
 and holds Administrators, if at all, deny-only and not enabled, judged from
 every group's attributes and not from the enabled groups alone. A fact the
-platform did not read is None, and None never passes. The logon's token is
+platform did not read is None, and None never passes. The token's Windows
+session is read and recorded, and a token whose session was not read is
+refused; which sessions are acceptable is not fixed here, so no session
+value is judged. The logon's token is
 judged before a profile, a desktop or a process exists; the process's own
 token is judged once the process exists, suspended, and before it is resumed,
 and must also be the judged logon's (`judge_process_token`).
@@ -323,6 +326,9 @@ class TokenFacts:
     elevation_type: int | None = None
     #: Whether the token has a linked token.
     linked_token: bool | None = None
+    #: The token's Windows session (TokenSessionId). Read and recorded; no
+    #: value is judged, because the acceptable sessions are not fixed here.
+    session_id: int | None = None
 
     def as_document(self) -> dict[str, Any]:
         return {"user_sid": self.user_sid, "logon_sid": self.logon_sid,
@@ -332,7 +338,8 @@ class TokenFacts:
                                      [{"sid": s, "attributes": a}
                                       for s, a in self.group_attributes]),
                 "elevation_type": self.elevation_type,
-                "linked_token": self.linked_token}
+                "linked_token": self.linked_token,
+                "session_id": self.session_id}
 
 
 @dataclass(frozen=True)
@@ -568,6 +575,8 @@ def judge_token(plan: LaunchPlan, facts: TokenFacts, *,
         problems.append(f"whether {subject} has a linked token was not read")
     elif facts.linked_token:
         problems.append(f"{subject} has a linked token")
+    if facts.session_id is None:
+        problems.append(f"{subject}'s session was not read")
     if ADMINISTRATORS_SID in facts.groups:
         problems.append(f"{subject} has Administrators enabled")
     if facts.group_attributes is None:

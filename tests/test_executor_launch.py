@@ -412,6 +412,7 @@ def test_low_integrity_and_a_deny_only_administrators_pass(overrides):
     ({"elevation_type": 3}, ["elevation type 3"]),
     ({"linked_token": None}, ["linked token was not read"]),
     ({"linked_token": True}, ["has a linked token"]),
+    ({"session_id": None}, ["session was not read"]),
     ({"group_attributes": None}, ["groups' attributes were not read"]),
     # Present and not enabled is not enough: only deny-only is.
     ({"group_attributes": tuple(sorted(passing_token(RUNNER, LOGON).group_attributes
@@ -433,7 +434,7 @@ def test_any_other_token_is_refused(overrides, expected):
 def test_every_unread_fact_is_refused_at_once():
     facts = TokenFacts(RUNNER, LOGON, frozenset({BATCH_LOGON_SID, LOGON}), False)
     problems = judge_token(_plan(), facts)
-    assert len(problems) == 4 and all("not read" in p for p in problems), problems
+    assert len(problems) == 5 and all("not read" in p for p in problems), problems
 
 
 def test_the_process_token_is_judged_alike_and_must_be_the_logons():
@@ -450,7 +451,8 @@ def test_the_process_token_is_judged_alike_and_must_be_the_logons():
 def test_token_facts_document_every_fact():
     document = _facts().as_document()
     assert set(document) == {"user_sid", "logon_sid", "groups", "elevated", "integrity_rid",
-                             "group_attributes", "elevation_type", "linked_token"}
+                             "group_attributes", "elevation_type", "linked_token",
+                             "session_id"}
     assert {"sid": LOGON, "attributes": 0xC0000007} in document["group_attributes"]
     assert TokenFacts(RUNNER, None, frozenset(), False).as_document()[
         "group_attributes"] is None
