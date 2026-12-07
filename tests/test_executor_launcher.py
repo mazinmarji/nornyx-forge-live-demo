@@ -9,7 +9,13 @@ from typing import Any
 import pytest
 
 from nornyx_forge.executor_contract import load_contract
-from nornyx_forge.executor_launch import BATCH_LOGON_SID, Secret, TokenFacts, plan_launch
+from nornyx_forge.executor_launch import (
+    ObservedProcess,
+    RunObservation,
+    Secret,
+    TokenFacts,
+    plan_launch,
+)
 from nornyx_forge.executor_launcher import (
     TEARDOWN,
     Captured,
@@ -18,7 +24,13 @@ from nornyx_forge.executor_launcher import (
     Step,
     launch,
 )
-from tests.executor_fixtures import RUNNER, contract_document
+from tests.executor_fixtures import (
+    RUNNER,
+    SANDBOX_OFFLINE,
+    SANDBOX_ONLINE,
+    contract_document,
+    passing_token,
+)
 
 KEY = "sk-synthetic-launcher-0123456789"
 PASSWORD = "runner-password-synthetic-42"
@@ -28,13 +40,18 @@ ENV = {"PATH": "C:\\Windows\\System32", "ProgramData": "C:\\ProgramData",
        "USERPROFILE": "C:\\zr\\p", "PROVIDER_KEY": Secret(KEY)}
 
 START = ["logon", "token_facts", "load_profile", "open_desktop", "create_job",
-         "create_suspended", "assign", "resume", "wait", "end_job", "output"]
+         "start_observer", "create_suspended", "process_token_facts", "assign", "resume",
+         "wait", "end_job", "output"]
 #: The start steps a failure is injected at; end_job, which teardown also
 #: calls, has its own test.
 FAILING = [s for s in START if s != "end_job"]
 #: What each start step leaves held, and so what teardown must release.
 HOLDS = {"logon": "logon", "load_profile": "profile", "open_desktop": "desktop",
-         "create_job": "job", "create_suspended": "process"}
+         "create_job": "job", "start_observer": "observer", "create_suspended": "process"}
+#: What the fake observer reports it saw.
+OBSERVATION = RunObservation(
+    sids=(RUNNER,), interval_seconds=0.05, polls=3,
+    processes=(ObservedProcess(4242, RUNNER, 0, "codex.exe"),), unattributed=(), errors=())
 
 
 def _plan():
@@ -51,13 +68,14 @@ class FakePlatform:
     so it reaches teardown alone."""
 
     def __init__(self, *, fail: str | None = None, error: BaseException | None = None,
-                 facts: TokenFacts | None = None, exit_code: int | None = 0,
+                 facts: TokenFacts | None = None, process_facts: TokenFacts | None = None,
+                 exit_code: int | None = 0,
                  captured: Captured | None = None, teardown_fail: str | None = None):
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.fail = fail
         self.error = error or OSError(5, "Access is denied")
-        self.facts = facts or TokenFacts(RUNNER, LOGON,
-                                         frozenset({BATCH_LOGON_SID, LOGON}), False)
+        self.facts = facts or passing_token(RUNNER, LOGON)
+        self.process_facts = process_facts or self.facts
         self.exit_code = exit_code
         self.captured = captured or Captured(b"done\n", b"", False)
         self.teardown_fail = teardown_fail
@@ -88,9 +106,18 @@ class FakePlatform:
     def create_job(self, limit_flags):
         return self._call("create_job", limit_flags, result="H-job")
 
+    def start_observer(self, sids):
+        return self._call("start_observer", sids, result="H-observer")
+
     def create_suspended(self, logon, plan, desktop, environment_block):
         return self._call("create_suspended", logon, plan, desktop, environment_block,
                           result="H-process")
+
+    def process_token_facts(self, process):
+        return self._call("process_token_facts", process, result=self.process_facts)
+
+    def stop_observer(self, observer):
+        return self._call("stop_observer", observer, result=OBSERVATION)
 
     def assign(self, job, process):
         self._call("assign", job, process)
@@ -135,7 +162,8 @@ def _run(platform: FakePlatform) -> LaunchRecord:
 
 
 def _teardown_for(held: set[str]) -> list[str]:
-    needs = {"end_job": {"job"}, "end_process": {"process"}, "close_job": {"job"},
+    needs = {"end_job": {"job"}, "end_process": {"process"},
+             "stop_observer": {"observer"}, "close_job": {"job"},
              "close_process": {"process"}, "close_desktop": {"desktop"},
              "unload_profile": {"profile"}, "close_logon": {"logon"},
              "delete_profile": {"profile_attempted"}}
@@ -155,6 +183,8 @@ def test_a_run_starts_in_order_and_tears_everything_down():
     assert record.teardown_complete
     assert record.stdout == b"done\n" and record.stderr == b""
     assert record.token == platform.facts and record.problems == ()
+    assert record.process_token == platform.process_facts
+    assert record.observation == OBSERVATION
 
 
 def test_the_process_is_in_its_job_before_it_runs():
@@ -164,6 +194,33 @@ def test_the_process_is_in_its_job_before_it_runs():
     assert names.index("create_job") < names.index("create_suspended")
     assert names.index("create_suspended") < names.index("assign") < names.index("resume")
     assert dict(platform.calls)["assign"] == ("H-job", "H-process")
+
+
+def test_the_process_token_is_judged_while_the_process_is_suspended():
+    platform = FakePlatform()
+    _run(platform)
+    names = platform.names
+    assert (names.index("create_suspended") < names.index("process_token_facts")
+            < names.index("assign") < names.index("resume"))
+    assert dict(platform.calls)["process_token_facts"] == ("H-process",)
+
+
+def test_the_observer_spans_the_run():
+    """Started before the process exists; stopped only once it is ended."""
+    platform = FakePlatform()
+    _run(platform)
+    names = platform.names
+    assert names.index("start_observer") < names.index("create_suspended")
+    assert names.index("end_process") < names.index("stop_observer")
+    assert names.index("stop_observer") < names.index("close_process")
+    assert dict(platform.calls)["stop_observer"] == ("H-observer",)
+
+
+def test_the_observer_watches_the_runner_and_every_sandbox_account():
+    platform = FakePlatform()
+    _run(platform)
+    assert dict(platform.calls)["start_observer"] == (
+        tuple(sorted({RUNNER, SANDBOX_OFFLINE, SANDBOX_ONLINE})),)
 
 
 def test_the_job_gets_the_plans_limits_and_the_wait_its_timeout():
@@ -227,7 +284,9 @@ def test_a_password_that_is_not_a_secret_is_refused_before_any_call():
 # --- refusal, failure and timeout -------------------------------------------------
 
 def test_a_refused_token_ends_the_start_before_anything_else_exists():
-    platform = FakePlatform(facts=TokenFacts(RUNNER, LOGON, frozenset({LOGON}), True))
+    platform = FakePlatform(facts=passing_token(
+        RUNNER, LOGON, groups=frozenset({LOGON}), elevated=True,
+        group_attributes=((LOGON, 0xC0000007),)))
     record = _run(platform)
     assert record.outcome is Outcome.REFUSED
     assert record.problems == ("the logon's token is not a batch logon's",
@@ -252,12 +311,31 @@ def test_a_failure_at_any_step_tears_down_exactly_what_exists(step):
     assert record.teardown_complete
 
 
-@pytest.mark.parametrize("step", ["create_suspended", "assign"])
+@pytest.mark.parametrize("process_facts, problem", [
+    (passing_token(RUNNER, LOGON, integrity_rid=0x3000), "integrity 0x3000"),
+    (passing_token(RUNNER, "S-1-5-5-0-778"), "is not the judged logon's"),
+    (passing_token(RUNNER, LOGON, linked_token=None), "linked token was not read"),
+])
+def test_a_refused_process_token_is_never_resumed_and_is_ended(process_facts, problem):
+    platform = FakePlatform(process_facts=process_facts)
+    record = _run(platform)
+    assert record.outcome is Outcome.REFUSED and record.exit_code is None
+    assert any(problem in p for p in record.problems), record.problems
+    assert all("process's token" in p for p in record.problems), record.problems
+    assert [s.name for s in record.steps] == START[:START.index("process_token_facts") + 1]
+    assert "assign" not in platform.names and "resume" not in platform.names
+    assert platform.names.index("end_process") < platform.names.index("close_process")
+    assert record.process_token == process_facts
+    assert record.observation == OBSERVATION
+    assert record.teardown_complete
+
+
+@pytest.mark.parametrize("step", ["create_suspended", "process_token_facts", "assign"])
 def test_a_process_not_in_its_job_is_never_resumed(step):
     platform = FakePlatform(fail=step)
     _run(platform)
     assert "resume" not in platform.names
-    if step == "assign":
+    if step != "create_suspended":
         assert platform.names.index("end_process") < platform.names.index("close_process")
 
 
@@ -334,7 +412,17 @@ def test_a_defect_still_tears_down_and_is_raised():
 def test_the_record_is_json_and_names_its_schema_and_plan():
     document = _run(FakePlatform()).as_document()
     assert json.loads(json.dumps(document)) == document
-    assert document["schema"] == "nornyx.forge.executor_launch_record.v1"
-    assert document["plan"]["schema"] == "nornyx.forge.executor_launch_plan.v1"
+    assert document["schema"] == "nornyx.forge.executor_launch_record.v2"
+    assert document["plan"]["schema"] == "nornyx.forge.executor_launch_plan.v2"
     assert document["stdout"]["bytes"] == 5 and document["stdout"]["text"] == "done\n"
     assert document["token"]["user_sid"] == RUNNER
+    assert document["process_token"]["integrity_rid"] == 0x2000
+    assert document["observation"]["complete"] is True
+    assert document["observation"]["processes"] == [
+        {"pid": 4242, "owner_sid": RUNNER, "session_id": 0, "image": "codex.exe"}]
+
+
+def test_an_observer_that_fails_to_stop_leaves_no_observation():
+    record = _run(FakePlatform(teardown_fail="stop_observer"))
+    assert record.observation is None and record.as_document()["observation"] is None
+    assert not record.teardown_complete

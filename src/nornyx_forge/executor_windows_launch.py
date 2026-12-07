@@ -3,8 +3,11 @@
 WHAT THIS IS. `WindowsLaunchPlatform` implements the launcher's
 `LaunchPlatform` protocol on the running Windows host:
   logon          LogonUserW, as a batch logon of a local account;
-  token facts    GetTokenInformation: the user, the enabled groups, the logon
-                 SID and the elevation;
+  token facts    GetTokenInformation: the user, every group with its
+                 attributes, the logon SID, the integrity level, the
+                 elevation, the elevation type and whether a linked token
+                 exists; of the logon's token and, through
+                 OpenProcessToken, of the suspended process's own;
   profile        LoadUserProfileW, UnloadUserProfile and DeleteProfileW;
   desktop        the station and desktop the plan's policy names, each made
                  with a DACL that grants the run's logon SID the plan's mask
@@ -22,7 +25,13 @@ WHAT THIS IS. `WindowsLaunchPlatform` implements the launcher's
                  environment block, working directory and desktop, and its
                  output on pipes that are drained while it runs;
   end            TerminateJobObject, TerminateProcess, and a close for every
-                 handle.
+                 handle;
+  observer       WTSEnumerateProcessesExW on a thread of its own, every
+                 OBSERVER_INTERVAL_SECONDS while the run lasts, keeping each
+                 process of an observed SID (`ProcessPoller`). It needs an
+                 elevated creator: without one the listing leaves other
+                 accounts' processes unattributed, so it refuses to start.
+                 A process that lives between two listings is not seen.
 Every failure is an OSError carrying the Windows error; a desktop step's
 names the call that refused it. None of them puts a
 secret in its text: the password is copied into one buffer, which is wiped
@@ -39,8 +48,8 @@ process to the station the plan names for that one call and back again. The
 switch is process-wide: one start at a time per process.
 
 WHAT IT DOES NOT DO. It makes no account and grants no right; it judges
-nothing (`executor_launch.judge_token` does); and it does not see a process
-started outside the job.
+nothing (`executor_launch.judge_token` does); and it ends no process started
+outside the job, which its observer may only see.
 """
 
 from __future__ import annotations
@@ -55,6 +64,8 @@ from nornyx_forge.executor_launch import (
     MAX_CAPTURE_BYTES,
     Captured,
     LaunchPlan,
+    ObservedProcess,
+    RunObservation,
     Secret,
     Station,
     TokenFacts,
@@ -94,6 +105,14 @@ INHERITED_DESKTOP_REFUSED = (
     "CreateProcessWithTokenW would grant the account the creator's window "
     "station and desktop, and nothing takes that grant back")
 ERROR_MORE_DATA = 234
+#: TOKEN_ELEVATION_TYPE's default type: a token without a linked token.
+TOKEN_ELEVATION_TYPE_DEFAULT = 1
+#: The mandatory label SID's prefix: its last part is the integrity RID.
+MANDATORY_LABEL_PREFIX = "S-1-16-"
+#: How often the observer lists the host's processes, in seconds.
+OBSERVER_INTERVAL_SECONDS = 0.05
+#: How long stopping the observer waits for its thread, in seconds.
+OBSERVER_STOP_SECONDS = 10
 #: The most processes a job's listing is grown to hold.
 MAX_LISTED_PROCESSES = 1 << 16
 
@@ -167,6 +186,13 @@ def _api() -> Any:
     class LUID(ctypes.Structure):
         _fields_ = [("LowPart", DWORD), ("HighPart", wintypes.LONG)]
 
+    class WTS_PROCESS_INFO_EXW(ctypes.Structure):  # noqa: N801
+        _fields_ = [("SessionId", DWORD), ("ProcessId", DWORD), ("pProcessName", c_void_p),
+                    ("pUserSid", c_void_p), ("NumberOfThreads", DWORD), ("HandleCount", DWORD),
+                    ("PagefileUsage", DWORD), ("PeakPagefileUsage", DWORD),
+                    ("WorkingSetSize", DWORD), ("PeakWorkingSetSize", DWORD),
+                    ("UserTime", LARGE), ("KernelTime", LARGE)]
+
     class TOKEN_PRIVILEGES_2(ctypes.Structure):  # noqa: N801
         _fields_ = [("PrivilegeCount", DWORD), ("Luid0", LUID), ("Attributes0", DWORD),
                     ("Luid1", LUID), ("Attributes1", DWORD)]
@@ -175,6 +201,7 @@ def _api() -> Any:
     advapi = ctypes.WinDLL("advapi32", use_last_error=True)
     userenv = ctypes.WinDLL("userenv", use_last_error=True)
     user32 = ctypes.WinDLL("user32", use_last_error=True)
+    wts = ctypes.WinDLL("wtsapi32", use_last_error=True)
 
     def declare(function: Any, restype: Any, *argtypes: Any) -> None:
         function.restype, function.argtypes = restype, argtypes
@@ -227,6 +254,8 @@ def _api() -> Any:
     declare(user32.GetUserObjectSecurity, BOOL, HANDLE, P(DWORD), c_void_p, DWORD, P(DWORD))
     declare(advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW, BOOL, c_void_p, DWORD,
             DWORD, P(ctypes.c_wchar_p), c_void_p)
+    declare(wts.WTSEnumerateProcessesExW, BOOL, HANDLE, P(DWORD), DWORD, P(c_void_p), P(DWORD))
+    declare(wts.WTSFreeMemoryExW, BOOL, ctypes.c_int, c_void_p, wintypes.ULONG)
 
     def error(code: int | None = None) -> OSError:
         code = ctypes.get_last_error() if code is None else code
@@ -239,7 +268,8 @@ def _api() -> Any:
         PROFILEINFOW=PROFILEINFOW, LUID=LUID, TOKEN_PRIVILEGES_2=TOKEN_PRIVILEGES_2,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION=JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION=JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-        kernel=kernel, advapi=advapi, userenv=userenv, user32=user32, error=error)
+        WTS_PROCESS_INFO_EXW=WTS_PROCESS_INFO_EXW,
+        kernel=kernel, advapi=advapi, userenv=userenv, user32=user32, wts=wts, error=error)
     return _API
 
 
@@ -289,8 +319,17 @@ def _sid_text(w: Any, sid: Any) -> str:
         w.kernel.LocalFree(text)
 
 
+def integrity_rid_of(label_sid: str) -> int:
+    """The integrity RID a mandatory label SID names: S-1-16-8192 is 0x2000."""
+    rid = label_sid[len(MANDATORY_LABEL_PREFIX):]
+    if not label_sid.startswith(MANDATORY_LABEL_PREFIX) or not rid.isdigit():
+        raise OSError(f"the token's integrity label {label_sid!r} is not a mandatory label")
+    return int(rid)
+
+
 def token_facts_of(token: Any) -> TokenFacts:
-    """The user, enabled groups, logon SID and elevation of `token`."""
+    """Every fact `judge_token` judges, read from `token`. A read that fails
+    raises: no fact is guessed."""
     w = _api()
     user = _token_bytes(w, token, 1)  # TokenUser
     user_sid = _sid_text(w, w.ctypes.cast(user, w.ctypes.POINTER(w.SID_AND_ATTRIBUTES))[0].Sid)
@@ -298,17 +337,111 @@ def token_facts_of(token: Any) -> TokenFacts:
     count = w.DWORD.from_buffer(raw).value
     offset = w.ctypes.sizeof(w.ctypes.c_void_p)  # the array is pointer-aligned
     rows = (w.SID_AND_ATTRIBUTES * count).from_buffer(raw, offset)
-    groups, logon_sid = set(), None
+    groups, logon_sid, attributes = set(), None, []
     for row in rows:
         sid = _sid_text(w, row.Sid)
+        attributes.append((sid, int(row.Attributes)))
         if row.Attributes & SE_GROUP_LOGON_ID == SE_GROUP_LOGON_ID:
             logon_sid = sid
         if row.Attributes & SE_GROUP_ENABLED:
             groups.add(sid)
+    label = _token_bytes(w, token, 25)  # TokenIntegrityLevel: TOKEN_MANDATORY_LABEL
+    integrity_rid = integrity_rid_of(
+        _sid_text(w, w.ctypes.cast(label, w.ctypes.POINTER(w.SID_AND_ATTRIBUTES))[0].Sid))
     elevation = _token_bytes(w, token, 20)  # TokenElevation
     elevated = bool(w.DWORD.from_buffer(elevation).value)
+    elevation_type = int(w.DWORD.from_buffer(_token_bytes(w, token, 18)).value)
+    if elevation_type == TOKEN_ELEVATION_TYPE_DEFAULT:
+        # A token of the default type has no linked token, as documented.
+        linked_token = False
+    else:
+        linked = _token_bytes(w, token, 19)  # TokenLinkedToken: a handle to it
+        _close(w, w.HANDLE.from_buffer(linked).value)
+        linked_token = True
     return TokenFacts(user_sid=user_sid, logon_sid=logon_sid, groups=frozenset(groups),
-                      elevated=elevated)
+                      elevated=elevated, integrity_rid=integrity_rid,
+                      group_attributes=tuple(sorted(attributes)),
+                      elevation_type=elevation_type, linked_token=linked_token)
+
+
+def _creator_elevated(w: Any) -> bool:
+    """Whether this process's own token is elevated."""
+    token = w.HANDLE()
+    if not w.advapi.OpenProcessToken(w.kernel.GetCurrentProcess(), 0x0008,  # TOKEN_QUERY
+                                     w.ctypes.byref(token)):
+        raise w.error()
+    try:
+        return bool(w.DWORD.from_buffer(_token_bytes(w, token, 20)).value)  # TokenElevation
+    finally:
+        _close(w, token)
+
+
+#: One row of a process listing: its id, its owner's SID (None if the listing
+#: gave none), its Windows session and its image name.
+Row = tuple[int, str | None, int, str]
+
+
+class ProcessPoller:
+    """Lists the host's processes every `interval` seconds on a thread of its
+    own, from `start` until `stop`, and keeps each process of `sids` the first
+    time it is seen. A listing that fails is recorded and the polling goes
+    on; the first listing, made by `start` itself, raises instead, so an
+    observer that cannot list never starts."""
+
+    def __init__(self, list_processes: Any, sids: tuple[str, ...],
+                 interval: float = OBSERVER_INTERVAL_SECONDS,
+                 stop_seconds: float = OBSERVER_STOP_SECONDS) -> None:
+        self._list = list_processes
+        self._sids = tuple(sids)
+        self._wanted = frozenset(sids)
+        self._interval = interval
+        self._stop_seconds = stop_seconds
+        self._seen: dict[tuple[int, str, str], ObservedProcess] = {}
+        self._unattributed: dict[str, None] = {}
+        self._errors: list[str] = []
+        self._polls = 0
+        self._stopping = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> ProcessPoller:
+        self._poll()
+        self._thread.start()
+        return self
+
+    def stop(self) -> RunObservation:
+        """Stop polling, list once more, and return what was seen."""
+        self._stopping.set()
+        self._thread.join(self._stop_seconds)
+        if self._thread.is_alive():
+            self._errors.append(f"the observer's thread had not stopped "
+                                f"{self._stop_seconds} s after it was asked to")
+        else:
+            self._attempt()
+        return RunObservation(
+            sids=self._sids, interval_seconds=self._interval, polls=self._polls,
+            processes=tuple(self._seen.values()), unattributed=tuple(self._unattributed),
+            errors=tuple(self._errors))
+
+    def _run(self) -> None:
+        while not self._stopping.wait(self._interval):
+            self._attempt()
+
+    def _attempt(self) -> None:
+        try:
+            self._poll()
+        except Exception as e:  # noqa: BLE001 - every failed listing is recorded
+            self._errors.append(f"{type(e).__name__}: {e}")
+
+    def _poll(self) -> None:
+        rows = list(self._list())
+        self._polls += 1
+        for pid, owner, session, image in rows:
+            if owner is None:
+                if pid != 0:  # the idle process has no owner
+                    self._unattributed.setdefault(f"{pid} {image}")
+            elif owner in self._wanted:
+                self._seen.setdefault((pid, owner, image),
+                                      ObservedProcess(pid, owner, session, image))
 
 
 def _close(w: Any, handle: Any) -> None:
@@ -455,6 +588,48 @@ class WindowsLaunchPlatform:
 
     def token_facts(self, logon: Logon) -> TokenFacts:
         return token_facts_of(logon.token)
+
+    def process_token_facts(self, process: Process) -> TokenFacts:
+        """The suspended process's own token, read through its handle."""
+        w = self._w
+        token = w.HANDLE()
+        if not w.advapi.OpenProcessToken(process.handle, 0x0008,  # TOKEN_QUERY
+                                         w.ctypes.byref(token)):
+            raise _named("OpenProcessToken", w.error())
+        try:
+            return token_facts_of(token)
+        finally:
+            _close(w, token)
+
+    # --- the observer ---------------------------------------------------------
+
+    def start_observer(self, sids: tuple[str, ...]) -> ProcessPoller:
+        if not _creator_elevated(self._w):
+            raise OSError("the observer needs an elevated creator: without one the "
+                          "process listing leaves other accounts' processes unattributed")
+        return ProcessPoller(self._list_processes, sids).start()
+
+    def stop_observer(self, observer: ProcessPoller) -> RunObservation:
+        return observer.stop()
+
+    def _list_processes(self) -> list[Row]:
+        """Every process on the host, through WTSEnumerateProcessesExW."""
+        w = self._w
+        level, info, count = w.DWORD(1), w.ctypes.c_void_p(), w.DWORD()
+        if not w.wts.WTSEnumerateProcessesExW(None, w.ctypes.byref(level), 0xFFFFFFFE,
+                                              w.ctypes.byref(info), w.ctypes.byref(count)):
+            raise _named("WTSEnumerateProcessesExW", w.error())
+        try:
+            listed = w.ctypes.cast(info, w.ctypes.POINTER(w.WTS_PROCESS_INFO_EXW))
+            rows: list[Row] = []
+            for i in range(count.value):
+                row = listed[i]
+                image = w.ctypes.wstring_at(row.pProcessName) if row.pProcessName else ""
+                owner = _sid_text(w, row.pUserSid) if row.pUserSid else None
+                rows.append((int(row.ProcessId), owner, int(row.SessionId), image))
+            return rows
+        finally:
+            w.wts.WTSFreeMemoryExW(1, info, count)  # WTSTypeProcessInfoLevel1
 
     def close_logon(self, logon: Logon) -> None:
         _close(self._w, logon.token)

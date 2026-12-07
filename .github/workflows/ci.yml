@@ -538,12 +538,13 @@ jobs:
       # on every platform. It collects the same tests on every platform and
       # skips none.
       # tests/test_executor_windows_launch.py joins for the Windows launch
-      # platform. Five of its tests start real processes as this job's own
-      # user. Two make a temporary local account holding the batch logon
+      # platform. Eight of its tests start real processes as this job's own
+      # user, one of them reading the suspended process's own token and
+      # observing the run; one reads every fact of this job's own token. Two make a temporary local account holding the batch logon
       # right, which they do only on a GitHub-hosted runner, with an elevated
       # token, where this step sets NORNYX_FORGE_TEMPORARY_ACCOUNT_TESTS; the
       # account, its right and its profile are removed before the test ends,
-      # and the runner itself is discarded after the job. Its seven Windows
+      # and the runner itself is discarded after the job. Its twelve Windows
       # tests are declared skips off Windows; nothing in it skips here.
       # tests/test_executor_codex_windows.py joins for the Codex run plan: the
       # next step places the pinned public Codex package -- two npm
@@ -577,9 +578,9 @@ jobs:
               for name in skipped:
                   print(f"  {name}")
               sys.exit(1)
-          if len(cases) < 984:
-              print("the windows job collected fewer than 984 tests. Its sixteen modules "
-                    "carry 990 here (7/10/14/15/19/22/23/46/54/61/61/73/79/97/97/312), so this floor is 990 - 7 + 1, "
+          if len(cases) < 1014:
+              print("the windows job collected fewer than 1014 tests. Its sixteen modules "
+                    "carry 1020 here (7/10/14/15/19/23/34/46/54/61/61/73/97/97/97/312), so this floor is 1020 - 7 + 1, "
                     "one above what is left when the SMALLEST module -- 7 tests, "
                     "tests/test_standing_obligations_windows.py -- stops running: below it, at "
                     "least one WHOLE module is no longer running in this job. The old "
