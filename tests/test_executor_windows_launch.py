@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from nornyx_forge import executor_stub
+from nornyx_forge import executor_stub, executor_windows_launch
 from nornyx_forge.executor_contract import ADMINISTRATORS_SID, DesktopPolicy, load_contract
 from nornyx_forge.executor_launch import (
     BATCH_LOGON_SID,
@@ -45,10 +45,12 @@ from nornyx_forge.executor_windows_launch import (
     INHERITED_DESKTOP_REFUSED,
     INTERACTIVE_STATION,
     Logon,
+    ProcessPoller,
     WindowsLaunchPlatform,
     _token_bytes,
     check_token_command_line,
     grant_sddl,
+    integrity_rid_of,
     token_facts_of,
 )
 from tests.executor_fixtures import gate_only_document
@@ -263,6 +265,76 @@ def test_windows_an_existing_desktop_of_the_runs_name_is_refused():
         w.user32.CloseDesktop(existing)
 
 
+# --- the observer and the token's label, on every platform -----------------------
+
+class _Listings:
+    """A process lister that returns its listings in turn, then the last one
+    again; a listing that is an exception is raised."""
+
+    def __init__(self, *listings):
+        self.listings = list(listings)
+        self.calls = 0
+
+    def __call__(self):
+        listing = self.listings[min(self.calls, len(self.listings) - 1)]
+        self.calls += 1
+        if isinstance(listing, BaseException):
+            raise listing
+        return listing
+
+
+def test_the_poller_keeps_each_observed_process_once_and_nothing_else():
+    lister = _Listings(
+        [(0, None, 0, "Idle"), (10, "S-1-5-21-1-1", 1, "a.exe"), (11, "S-1-5-18", 0, "s.exe"),
+         (12, None, 0, "protected.exe")],
+        [(10, "S-1-5-21-1-1", 1, "a.exe"), (13, "S-1-5-21-1-2", 2, "b.exe")])
+    poller = ProcessPoller(lister, ("S-1-5-21-1-1", "S-1-5-21-1-2"), interval=0.01).start()
+    while lister.calls < 3:
+        time.sleep(0.01)
+    observation = poller.stop()
+    assert observation.complete and observation.polls == lister.calls
+    assert [(p.pid, p.owner_sid, p.session_id, p.image) for p in observation.processes] == [
+        (10, "S-1-5-21-1-1", 1, "a.exe"), (13, "S-1-5-21-1-2", 2, "b.exe")]
+    assert observation.unattributed == ("12 protected.exe",)
+    assert observation.sids == ("S-1-5-21-1-1", "S-1-5-21-1-2")
+
+
+def test_a_failed_listing_is_recorded_and_the_polling_goes_on():
+    lister = _Listings([], OSError(5, "Access is denied"), [(7, "S-1-5-21-1-1", 1, "late.exe")])
+    poller = ProcessPoller(lister, ("S-1-5-21-1-1",), interval=0.01).start()
+    while lister.calls < 4:
+        time.sleep(0.01)
+    observation = poller.stop()
+    assert not observation.complete
+    assert observation.errors == ("OSError: [Errno 5] Access is denied",)
+    assert [p.pid for p in observation.processes] == [7]
+
+
+def test_an_observer_that_cannot_list_never_starts():
+    with pytest.raises(OSError, match="denied"):
+        ProcessPoller(_Listings(OSError(5, "denied")), ("S-1-5-21-1-1",)).start()
+
+
+def test_the_observer_refuses_a_creator_that_is_not_elevated(monkeypatch):
+    monkeypatch.setattr(executor_windows_launch, "_creator_elevated", lambda w: False)
+    platform = object.__new__(WindowsLaunchPlatform)
+    platform._w = None
+    with pytest.raises(OSError, match="elevated creator"):
+        platform.start_observer(("S-1-5-21-1-1",))
+
+
+@pytest.mark.parametrize("label, rid", [("S-1-16-8192", 0x2000), ("S-1-16-12288", 0x3000),
+                                        ("S-1-16-0", 0)])
+def test_the_integrity_rid_is_the_labels_last_part(label, rid):
+    assert integrity_rid_of(label) == rid
+
+
+@pytest.mark.parametrize("label", ["S-1-5-32-544", "S-1-16-", "S-1-16-12x"])
+def test_a_label_that_is_not_a_mandatory_label_is_refused(label):
+    with pytest.raises(OSError, match="not a mandatory label"):
+        integrity_rid_of(label)
+
+
 def test_the_platform_exists_only_on_windows():
     if WINDOWS:
         WindowsLaunchPlatform()
@@ -306,6 +378,31 @@ def test_the_temporary_account_is_refused_off_a_hosted_runner(monkeypatch):
 
 # --- Windows, as this process's own user -----------------------------------------
 
+def _as_judged(facts: TokenFacts) -> TokenFacts:
+    """`facts` with what the judgement refuses taken out: the interactive
+    logon is made a batch logon, Administrators is dropped (a hosted runner's
+    user has it enabled; a workstation's unelevated user has it deny-only),
+    the integrity is held at Medium at most, and the elevation is reported
+    off, of the default type, with no linked token."""
+    dropped = {INTERACTIVE_LOGON_SID, ADMINISTRATORS_SID, BATCH_LOGON_SID}
+    groups = (facts.groups - dropped) | {BATCH_LOGON_SID}
+    attributes = tuple(sorted([(s, a) for s, a in facts.group_attributes if s not in dropped]
+                              + [(BATCH_LOGON_SID, 0x7)]))
+    return dataclasses.replace(facts, groups=groups, group_attributes=attributes,
+                               elevated=False, integrity_rid=min(facts.integrity_rid, 0x2000),
+                               elevation_type=1, linked_token=False)
+
+
+def _own_token_facts(w) -> TokenFacts:
+    token = w.HANDLE()
+    assert w.advapi.OpenProcessToken(w.kernel.GetCurrentProcess(), 0x0008,
+                                     w.ctypes.byref(token))
+    try:
+        return token_facts_of(token)
+    finally:
+        w.kernel.CloseHandle(token)
+
+
 class OwnUser(WindowsLaunchPlatform):
     """The real platform with the logon, the token and the profile stood in
     for: the process starts as this process's own user, by CreateProcessW.
@@ -313,26 +410,23 @@ class OwnUser(WindowsLaunchPlatform):
     The token is not what these tests judge. The process starts with this
     process's own token whatever the facts say, and the judgement is tested
     in tests/test_executor_launch.py and, on a real batch token, by the
-    temporary-account test below. So the facts are this process's own user,
-    logon SID and groups, read for real, with what the judgement refuses
-    taken out: the interactive logon is made a batch logon, Administrators
-    is dropped (a hosted runner's user has it enabled; a workstation's
-    unelevated user has it deny-only), and the elevation is reported off."""
+    temporary-account test below. So the facts are this process's own token,
+    read for real, and the suspended process's own token, read for real
+    through its handle, each with what the judgement refuses taken out
+    (`_as_judged`). The observer lists processes for real, without asking
+    for an elevated creator: this process's own are attributed either way."""
 
     def logon(self, account, password):
         return Logon(None)
 
     def token_facts(self, logon):
-        w = self._w
-        token = w.HANDLE()
-        assert w.advapi.OpenProcessToken(w.kernel.GetCurrentProcess(), 0x0008,
-                                         w.ctypes.byref(token))
-        try:
-            facts = token_facts_of(token)
-        finally:
-            w.kernel.CloseHandle(token)
-        groups = (facts.groups - {INTERACTIVE_LOGON_SID, ADMINISTRATORS_SID}) | {BATCH_LOGON_SID}
-        return TokenFacts(facts.user_sid, facts.logon_sid, groups, False)
+        return _as_judged(_own_token_facts(self._w))
+
+    def process_token_facts(self, process):
+        return _as_judged(super().process_token_facts(process))
+
+    def start_observer(self, sids):
+        return ProcessPoller(self._list_processes, sids).start()
 
     def load_profile(self, logon, account):
         return None
@@ -443,6 +537,31 @@ def test_windows_the_stub_starts_in_its_job_under_each_desktop_policy(tmp_path, 
         # The station the run made is gone with its last handle.
         w = WindowsLaunchPlatform()._w
         assert not w.user32.OpenWindowStationW(station, False, 0x0002)
+
+
+@on_windows
+def test_windows_every_fact_of_a_token_is_read():
+    facts = _own_token_facts(WindowsLaunchPlatform()._w)
+    assert None not in (facts.integrity_rid, facts.group_attributes, facts.elevation_type,
+                        facts.linked_token)
+    assert facts.elevation_type in (1, 2, 3)
+    assert facts.linked_token is (facts.elevation_type != 1)
+    assert facts.groups == {s for s, a in facts.group_attributes if a & 0x4}
+
+
+@on_windows
+def test_windows_the_suspended_process_token_is_read_and_the_observer_sees_the_run(tmp_path):
+    script = "import os, time; print(os.getpid(), flush=True); time.sleep(1)"
+    record = _run_own(tmp_path, script=script)
+    document = json.dumps(record.as_document())
+    assert record.outcome is Outcome.EXITED and record.exit_code == 0, document
+    own = _own_sid()
+    assert record.process_token.user_sid == own
+    assert record.process_token.logon_sid == record.token.logon_sid
+    observation = record.observation
+    assert observation.complete and own in observation.sids, document
+    pid = int(record.stdout.split()[0])
+    assert any(p.pid == pid and p.owner_sid == own for p in observation.processes), document
 
 
 @on_windows
@@ -700,6 +819,13 @@ def test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing(tmp_path, reco
                     "failed_step": next((s.as_document() for s in record.steps
                                          if not s.ok), None),
                     "problems": document["problems"],
+                    "process_token": document["process_token"],
+                    "observation": None if record.observation is None else {
+                        "complete": record.observation.complete,
+                        "polls": record.observation.polls,
+                        "errors": list(record.observation.errors),
+                        "account_seen": any(p.owner_sid == account.sid
+                                            for p in record.observation.processes)},
                     "teardown_complete": record.teardown_complete,
                     "leftovers": leftovers,
                     "run_logon_ids": platform.logon_ids,
@@ -732,6 +858,8 @@ def test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing(tmp_path, reco
               if c["stub"] and c["stub"].get("token", {}).get("user") == account.sid
               and BATCH_LOGON_SID in c["stub"]["token"]["groups"]
               and not c["stub"]["token"]["elevated"]
+              and c["process_token"]["user_sid"] == account.sid
+              and c["observation"]["complete"]
               and c["stub"]["user32"] == "loaded" and c["stub"]["ole32"] == "initialised"]
     assert passed, matrix
 

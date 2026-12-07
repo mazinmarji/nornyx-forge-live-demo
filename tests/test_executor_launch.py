@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import pickle
 import sys
@@ -19,17 +20,27 @@ from nornyx_forge.executor_launch import (
     RUN_DESKTOP_ACCESS,
     RUN_STATION_ACCESS,
     LaunchRefused,
+    ObservedProcess,
+    RunObservation,
     Secret,
     Station,
     TokenFacts,
     command_line_units,
     desktop_plan,
     disclosed,
+    judge_process_token,
     judge_token,
     plan_launch,
     windows_command_line,
 )
-from tests.executor_fixtures import RUNNER, contract, contract_document
+from tests.executor_fixtures import (
+    RUNNER,
+    SANDBOX_OFFLINE,
+    SANDBOX_ONLINE,
+    contract,
+    contract_document,
+    passing_token,
+)
 
 KEY = "sk-synthetic-0123456789"
 ENV = {"PATH": "C:\\Windows\\System32", "ProgramData": "C:\\ProgramData",
@@ -73,6 +84,14 @@ def test_a_plan_fixes_the_start():
     assert plan.job_limit_flags & JOB_BREAKAWAY_LIMITS == 0
     assert plan.timeout_seconds == 600
     assert plan.contract_sha256 == _keyed_contract().sha256
+
+
+def test_a_plan_observes_the_runner_and_every_sandbox_account():
+    plan = _plan()
+    expected = tuple(sorted({RUNNER, SANDBOX_OFFLINE, SANDBOX_ONLINE}))
+    assert plan.observed_sids == expected
+    assert plan.as_document()["observed_sids"] == list(expected)
+    assert plan.as_document()["schema"] == "nornyx.forge.executor_launch_plan.v2"
 
 
 def test_the_environment_is_exactly_the_contracts_names_sorted_without_case():
@@ -357,28 +376,98 @@ LOGON = "S-1-5-5-0-123456"
 
 
 def _facts(**overrides) -> TokenFacts:
-    base = dict(user_sid=RUNNER, logon_sid=LOGON, elevated=False,
-                groups=frozenset({BATCH_LOGON_SID, "S-1-5-32-545", LOGON}))
-    base.update(overrides)
-    return TokenFacts(**base)
+    """A passing token with `overrides`; groups given alone are all enabled."""
+    if "groups" in overrides and "group_attributes" not in overrides:
+        overrides["group_attributes"] = tuple(sorted((s, 0x7) for s in overrides["groups"]))
+    return dataclasses.replace(passing_token(RUNNER, LOGON), **overrides)
 
 
 def test_a_runners_batch_token_passes():
     assert judge_token(_plan(), _facts()) == []
 
 
-@pytest.mark.parametrize("overrides, problem", [
-    ({"user_sid": "S-1-5-21-9-9-9-1001"}, "belongs to S-1-5-21-9-9-9-1001"),
-    ({"groups": frozenset({"S-1-5-32-545"})}, "is not a batch logon's"),
-    ({"groups": frozenset({BATCH_LOGON_SID, INTERACTIVE_LOGON_SID})}, "interactive logon's"),
-    ({"logon_sid": None}, "carries no logon SID"),
-    ({"logon_sid": "not-a-sid"}, "carries no logon SID"),
-    ({"elevated": True}, "is elevated"),
-    ({"groups": frozenset({BATCH_LOGON_SID, ADMINISTRATORS_SID})}, "Administrators enabled"),
+@pytest.mark.parametrize("overrides", [
+    {"integrity_rid": 0x1000},
+    {"group_attributes": tuple(sorted(passing_token(RUNNER, LOGON).group_attributes
+                                      + ((ADMINISTRATORS_SID, 0x10),)))},
 ])
-def test_any_other_token_is_refused(overrides, problem):
+def test_low_integrity_and_a_deny_only_administrators_pass(overrides):
+    assert judge_token(_plan(), _facts(**overrides)) == []
+
+
+@pytest.mark.parametrize("overrides, expected", [
+    ({"user_sid": "S-1-5-21-9-9-9-1001"}, ["belongs to S-1-5-21-9-9-9-1001"]),
+    ({"groups": frozenset({"S-1-5-32-545"})}, ["is not a batch logon's"]),
+    ({"groups": frozenset({BATCH_LOGON_SID, INTERACTIVE_LOGON_SID})}, ["interactive logon's"]),
+    ({"logon_sid": None}, ["carries no logon SID"]),
+    ({"logon_sid": "not-a-sid"}, ["carries no logon SID"]),
+    ({"elevated": True}, ["is elevated"]),
+    ({"groups": frozenset({BATCH_LOGON_SID, ADMINISTRATORS_SID})},
+     ["Administrators enabled", "Administrators other than deny-only"]),
+    ({"integrity_rid": None}, ["integrity level was not read"]),
+    ({"integrity_rid": 0x3000}, ["integrity 0x3000, not below High"]),
+    ({"integrity_rid": 0x4000}, ["integrity 0x4000, not below High"]),
+    ({"elevation_type": None}, ["elevation type was not read"]),
+    ({"elevation_type": 2}, ["elevation type 2"]),
+    ({"elevation_type": 3}, ["elevation type 3"]),
+    ({"linked_token": None}, ["linked token was not read"]),
+    ({"linked_token": True}, ["has a linked token"]),
+    ({"group_attributes": None}, ["groups' attributes were not read"]),
+    # Present and not enabled is not enough: only deny-only is.
+    ({"group_attributes": tuple(sorted(passing_token(RUNNER, LOGON).group_attributes
+                                       + ((ADMINISTRATORS_SID, 0x0),)))},
+     ["Administrators other than deny-only"]),
+    # The enabled groups are checked against every group's attributes.
+    ({"group_attributes": tuple((s, 0x0) if s == "S-1-5-32-545" else (s, a)
+                                for s, a in passing_token(RUNNER, LOGON).group_attributes)},
+     ["enabled groups do not match"]),
+])
+def test_any_other_token_is_refused(overrides, expected):
     problems = judge_token(_plan(), _facts(**overrides))
-    assert len(problems) == 1 and problem in problems[0]
+    assert len(problems) == len(expected), problems
+    for problem, text in zip(problems, expected, strict=True):
+        assert text in problem and problem.startswith(("the logon's token", "whether the "
+                                                       "logon's token")), problems
+
+
+def test_every_unread_fact_is_refused_at_once():
+    facts = TokenFacts(RUNNER, LOGON, frozenset({BATCH_LOGON_SID, LOGON}), False)
+    problems = judge_token(_plan(), facts)
+    assert len(problems) == 4 and all("not read" in p for p in problems), problems
+
+
+def test_the_process_token_is_judged_alike_and_must_be_the_logons():
+    plan, logon = _plan(), _facts()
+    assert judge_process_token(plan, logon, _facts()) == []
+    problems = judge_process_token(plan, logon, _facts(integrity_rid=0x3000))
+    assert problems == ["the process's token is at integrity 0x3000, not below High"]
+    problems = judge_process_token(plan, logon, _facts(logon_sid="S-1-5-5-0-9"))
+    assert len(problems) == 1 and "is not the judged logon's" in problems[0]
+    problems = judge_process_token(plan, logon, _facts(user_sid="S-1-5-21-9-9-9-1001"))
+    assert len(problems) == 2 and all(p.startswith("the process's token") for p in problems)
+
+
+def test_token_facts_document_every_fact():
+    document = _facts().as_document()
+    assert set(document) == {"user_sid", "logon_sid", "groups", "elevated", "integrity_rid",
+                             "group_attributes", "elevation_type", "linked_token"}
+    assert {"sid": LOGON, "attributes": 0xC0000007} in document["group_attributes"]
+    assert TokenFacts(RUNNER, None, frozenset(), False).as_document()[
+        "group_attributes"] is None
+
+
+# --- the observation --------------------------------------------------------------
+
+def test_an_observation_is_complete_only_with_a_listing_and_no_error():
+    seen = (ObservedProcess(7, RUNNER, 1, "codex.exe"),)
+    whole = RunObservation((RUNNER,), 0.05, 2, seen, ("9 x.exe",), ())
+    assert whole.complete
+    assert not RunObservation((RUNNER,), 0.05, 0, (), (), ()).complete
+    assert not RunObservation((RUNNER,), 0.05, 2, seen, (), ("OSError: listing",)).complete
+    document = whole.as_document()
+    assert document["complete"] is True and document["unattributed"] == ["9 x.exe"]
+    assert document["processes"] == [
+        {"pid": 7, "owner_sid": RUNNER, "session_id": 1, "image": "codex.exe"}]
 
 
 # --- disclosure -------------------------------------------------------------------

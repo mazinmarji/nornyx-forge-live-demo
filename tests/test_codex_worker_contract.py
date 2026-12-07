@@ -24,11 +24,11 @@ from nornyx_forge.codex_worker import (
 )
 from nornyx_forge.executor_codex import ELEVATED_SANDBOX_OVERRIDE
 from nornyx_forge.executor_contract import load_contract
-from nornyx_forge.executor_launch import MAX_COMMAND_LINE, Secret, TokenFacts
+from nornyx_forge.executor_launch import MAX_COMMAND_LINE, Secret
 from nornyx_forge.executor_launcher import Captured, launch
 from nornyx_forge.provider_contract import classify_result
 from nornyx_forge.provider_gate import GATE_RAN_RETURNCODE, GateLaunch
-from tests.executor_fixtures import RUNNER
+from tests.executor_fixtures import RUNNER, passing_token
 from tests.test_executor_codex import ENV, KEY, _codex_document
 from tests.test_executor_launcher import LOGON, FakePlatform
 
@@ -179,7 +179,7 @@ def test_a_goal_beginning_with_a_dash_is_still_one_prompt():
 # --- what the launch core reports --------------------------------------------------
 
 def test_a_refused_token_is_a_refusal_and_no_process_starts():
-    platform = FakePlatform(facts=TokenFacts(RUNNER, LOGON, frozenset({LOGON}), True))
+    platform = FakePlatform(facts=passing_token(RUNNER, LOGON, elevated=True))
     result = _run(platform)
     assert result.returncode == MALFORMED_INVOCATION_RETURNCODE and not result.success
     assert "the runner's token was refused" in result.output
@@ -256,7 +256,7 @@ def test_the_session_is_read_from_the_event_stream():
 
 def test_the_result_carries_the_launch_record_and_never_the_password():
     result = _run(FakePlatform())
-    assert result.launch_record["schema"] == "nornyx.forge.executor_launch_record.v1"
+    assert result.launch_record["schema"] == "nornyx.forge.executor_launch_record.v2"
     assert result.launch_record["outcome"] == "exited"
     text = json.dumps(dataclasses.asdict(result))
     assert PASSWORD not in text and KEY not in text

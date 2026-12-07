@@ -46,11 +46,13 @@ _OBSERVER_ON_WINDOWS = (
     'form through a scripted host in the same module.'
 )
 _LAUNCH_ON_WINDOWS = (
-    "Windows is the SUBJECT of all eight: seven start a real process through the Windows "
+    "Windows is the SUBJECT of all ten: eight start a real process through the Windows "
     "launch platform -- a real job, real pipes, a real desktop under each policy, a real "
-    "suspended start, wait, timeout and teardown, and a job's process list read and ended "
-    "-- and one makes a real desktop under the run's name beforehand and sees the run "
-    "refused it; all as this process's own user, which needs "
+    "suspended start whose own token is read before it is resumed, wait, timeout and "
+    "teardown, a job's process list read and ended, and the host's process list read "
+    "while the run lasts -- one makes a real desktop under the run's name beforehand and "
+    "sees the run refused it, and one reads every fact the token judgement needs from "
+    "this process's own token; all as this process's own user, which needs "
     "no privilege. None of these interfaces exists off Windows. The property is not "
     "weakened: the windows-runtime CI job runs tests/test_executor_windows_launch.py and "
     "refuses a skip, and the launcher's order and teardown run on every platform against a "
@@ -403,6 +405,10 @@ EXPECTED_SKIPS = {
     "tests/test_executor_windows_launch.py::test_windows_a_process_that_exits_with_still_actives_value_has_exited":
         _LAUNCH_ON_WINDOWS,
     "tests/test_executor_windows_launch.py::test_windows_an_existing_desktop_of_the_runs_name_is_refused":
+        _LAUNCH_ON_WINDOWS,
+    "tests/test_executor_windows_launch.py::test_windows_every_fact_of_a_token_is_read":
+        _LAUNCH_ON_WINDOWS,
+    "tests/test_executor_windows_launch.py::test_windows_the_suspended_process_token_is_read_and_the_observer_sees_the_run":
         _LAUNCH_ON_WINDOWS,
     "tests/test_executor_windows_launch.py::test_windows_a_batch_logon_starts_the_stub_and_leaves_nothing":
         _TEMPORARY_ACCOUNT,
@@ -1713,19 +1719,25 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     "tests/test_executor_preflight_run.py": 22,
     # The launch plan: the environment constructed from the contract's names,
     # the desktop each policy gets, the command line read back by the Windows
-    # parse, the command line measured in UTF-16 code units, and the token
-    # judged before it is used. 79 collected, floor at band(79) = 72; nothing
-    # in it skips.
-    "tests/test_executor_launch.py": 72,
+    # parse, the command line measured in UTF-16 code units, the token
+    # judged before it is used on every fact it carries, an unread fact
+    # refused, the process's token judged alike and held to the logon's, the
+    # SIDs a plan observes, and an observation's completeness. 97 collected,
+    # floor at band(97) = 88; nothing in it skips.
+    "tests/test_executor_launch.py": 88,
     # The launcher, against a platform that records every call: the start's
-    # order, teardown of exactly what exists on every path, and where the
-    # secrets go. 39 collected, floor at band(39) = 36; nothing in it skips.
-    "tests/test_executor_launcher.py": 36,
-    # The Windows launch platform: the stub's own report and its imports, and
-    # the platform refusing off Windows, on every platform; five tests that
-    # start real processes as this process's own user, and two as a temporary
-    # account, declared skips elsewhere. 22 collected, floor at band(22) = 20.
-    "tests/test_executor_windows_launch.py": 20,
+    # order, the process's token judged while it is suspended, the observer
+    # spanning the run, teardown of exactly what exists on every path, and
+    # where the secrets go. 50 collected, floor at band(50) = 45; nothing in
+    # it skips.
+    "tests/test_executor_launcher.py": 45,
+    # The Windows launch platform: the stub's own report and its imports, the
+    # platform refusing off Windows, the process poller on a scripted lister
+    # and the integrity label's parse, on every platform; tests that start
+    # real processes, make a desktop beforehand or read this process's own
+    # token as this process's own user, and two as a temporary account,
+    # declared skips elsewhere. 34 collected, floor at band(34) = 31.
+    "tests/test_executor_windows_launch.py": 31,
     # The Codex run plan: the binary and Node forms, --cd and the working
     # directory naming the run's workspace, CODEX_HOME the run's home, the
     # elevated sandbox on Codex's command line, and every refusal -- another
@@ -3141,14 +3153,36 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # collects stays 718, and the slack the bands grant stays 726. NO SKIP IS
 # ADDED.
 #
+# THE TOKEN IS JUDGED ON EVERY FACT, IN THE LOGON AND IN THE SUSPENDED
+# PROCESS, AND AN OBSERVER SPANS THE RUN, measured from a fresh collection of
+# this tree: tests/test_executor_launch.py grows 79 -> 97 (each new fact
+# refused when unread or wrong, low integrity and a deny-only Administrators
+# passing, the process's token judged alike and held to the logon's, the
+# observed SIDs and an observation's completeness), floor band(97) = 88;
+# tests/test_executor_launcher.py grows 39 -> 50 (the process's token judged
+# while suspended and a refused one never resumed, the observer started
+# before the process and stopped after it, the observed SIDs, an observer
+# that fails to stop), floor band(50) = 45; and
+# tests/test_executor_windows_launch.py grows 22 -> 34 (the poller on a
+# scripted lister, the observer refusing a creator that is not elevated, the
+# integrity label's parse, and two Windows tests), floor band(34) = 31. 8128
+# collect across 167 modules; the module-floor sum rises by 36 to 7397 and
+# the aggregate follows to 7405, keeping the same 8 above it; band(n) 7279 ->
+# 7316, the room below what collects 718 -> 723, and the slack the bands
+# grant 726 -> 731. TWO SKIPS ARE DECLARED: reading every fact of this
+# process's own token, and a run whose suspended process's token is read and
+# whose process the observer sees, which only Windows can do. The
+# windows-runtime job runs the module and refuses a skip, and its floor moves
+# 984 -> 1014: its sixteen modules now carry 1020.
+#
 # (rows below):
 #
-#     collected across tests/     8087   (167 modules)
-#     sum of the module floors    7361
-#     band(8087) = ceil(0.9*n)    7279
-#     MINIMUM_COLLECTED           7369
+#     collected across tests/     8128   (167 modules)
+#     sum of the module floors    7397
+#     band(8128) = ceil(0.9*n)    7316
+#     MINIMUM_COLLECTED           7405
 #     above the module sum          8
-#     below what collects         718
+#     below what collects         723
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3370,7 +3404,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 726 in total, and the aggregate refuses
+# per-module bands already grant 731 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3639,7 +3673,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7369
+MINIMUM_COLLECTED = 7405
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the

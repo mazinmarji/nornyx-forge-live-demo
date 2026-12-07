@@ -32,10 +32,22 @@ A created object grants the run's logon SID `RUN_DESKTOP_ACCESS` or
 `RUN_STATION_ACCESS`, and nothing else. Which policy works in which context is
 measured, not argued: the contract may name only a policy that passed.
 
-THE TOKEN IS JUDGED BEFORE IT IS USED (`judge_token`). The logon's token must
-belong to the runner's SID, be a batch logon and not an interactive one, carry
-a logon SID, not be elevated, and not have Administrators enabled. Any other
-token refuses before a profile, a desktop or a process exists.
+THE TOKEN IS JUDGED BEFORE IT IS USED (`judge_token`), by one judgement for
+the logon's token and for the process's. A token passes only if it belongs to
+the runner's SID; is a batch logon and not an interactive one; carries a logon
+SID; is below High integrity; is not elevated; has the default elevation type
+and no linked token, as a structurally non-administrator account's token has;
+and holds Administrators, if at all, deny-only and not enabled, judged from
+every group's attributes and not from the enabled groups alone. A fact the
+platform did not read is None, and None never passes. The logon's token is
+judged before a profile, a desktop or a process exists; the process's own
+token is judged once the process exists, suspended, and before it is resumed,
+and must also be the judged logon's (`judge_process_token`).
+
+THE OBSERVED SIDS. A plan names the SIDs whose processes are recorded while
+the run lasts: the runner's and every sandbox account's of the contract
+(`observed_sids`). Codex's sandbox starts its commands under its own accounts,
+in logons it makes itself, outside the job; they are seen, not judged.
 
 THE START IS SUSPENDED, IN A JOB. The process is created suspended
 (`CREATION_FLAGS`), put in a job that kills every process in it when the
@@ -65,12 +77,26 @@ from nornyx_forge.executor_contract import (
     StateClass,
 )
 
-SCHEMA = "nornyx.forge.executor_launch_plan.v1"
+SCHEMA = "nornyx.forge.executor_launch_plan.v2"
 
 #: The logon-type SIDs a token carries: S-1-5-3 for a batch logon, S-1-5-4
 #: for an interactive one.
 BATCH_LOGON_SID = "S-1-5-3"
 INTERACTIVE_LOGON_SID = "S-1-5-4"
+
+#: A group's attribute bits, as TOKEN_GROUPS carries them.
+SE_GROUP_ENABLED = 0x00000004
+SE_GROUP_USE_FOR_DENY_ONLY = 0x00000010
+
+#: The mandatory label's relative identifier at High integrity (S-1-16-12288).
+#: A token at it or above is refused.
+SECURITY_MANDATORY_HIGH_RID = 0x3000
+
+#: TOKEN_ELEVATION_TYPE: 1 is the default type, which a token without a
+#: linked token has; 2 (full) and 3 (limited) are the two halves of an
+#: administrator's split token. Only the default type is accepted.
+TOKEN_ELEVATION_TYPE_DEFAULT = 1
+ACCEPTABLE_ELEVATION_TYPES = frozenset({TOKEN_ELEVATION_TYPE_DEFAULT})
 
 #: CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW. The
 #: process is created suspended so that it is in its job before its first
@@ -279,7 +305,8 @@ class Captured:
 
 @dataclass(frozen=True)
 class TokenFacts:
-    """What a logon's token holds, as a platform read it."""
+    """What a token holds, as a platform read it. A fact the platform did not
+    read is None, and `judge_token` refuses it."""
 
     user_sid: str
     #: The logon SID, None if the token carries none.
@@ -287,10 +314,69 @@ class TokenFacts:
     #: The SIDs of the token's enabled groups.
     groups: frozenset[str]
     elevated: bool
+    #: The mandatory label's relative identifier: 0x2000 is Medium.
+    integrity_rid: int | None = None
+    #: Every group the token holds, enabled or not, with its attribute bits,
+    #: sorted by SID.
+    group_attributes: tuple[tuple[str, int], ...] | None = None
+    #: TOKEN_ELEVATION_TYPE.
+    elevation_type: int | None = None
+    #: Whether the token has a linked token.
+    linked_token: bool | None = None
 
     def as_document(self) -> dict[str, Any]:
         return {"user_sid": self.user_sid, "logon_sid": self.logon_sid,
-                "groups": sorted(self.groups), "elevated": self.elevated}
+                "groups": sorted(self.groups), "elevated": self.elevated,
+                "integrity_rid": self.integrity_rid,
+                "group_attributes": (None if self.group_attributes is None else
+                                     [{"sid": s, "attributes": a}
+                                      for s, a in self.group_attributes]),
+                "elevation_type": self.elevation_type,
+                "linked_token": self.linked_token}
+
+
+@dataclass(frozen=True)
+class ObservedProcess:
+    """A process of an observed SID, as the observer first saw it."""
+
+    pid: int
+    owner_sid: str
+    session_id: int
+    image: str
+
+    def as_document(self) -> dict[str, Any]:
+        return {"pid": self.pid, "owner_sid": self.owner_sid,
+                "session_id": self.session_id, "image": self.image}
+
+
+@dataclass(frozen=True)
+class RunObservation:
+    """What the process observer saw while a run lasted.
+
+    It lists the host's processes every `interval_seconds` and keeps each
+    process of an observed SID the first time it is seen. A process that
+    starts and ends between two listings is not seen: an observation is a
+    lower bound on what ran, never the whole of it. `unattributed` names the
+    processes the listing gave no owner, which may have been an observed
+    SID's. `errors` holds every listing that failed; an observation with an
+    error, or with no listing at all, is not complete."""
+
+    sids: tuple[str, ...]
+    interval_seconds: float
+    polls: int
+    processes: tuple[ObservedProcess, ...]
+    unattributed: tuple[str, ...]
+    errors: tuple[str, ...]
+
+    @property
+    def complete(self) -> bool:
+        return self.polls > 0 and not self.errors
+
+    def as_document(self) -> dict[str, Any]:
+        return {"sids": list(self.sids), "interval_seconds": self.interval_seconds,
+                "polls": self.polls, "complete": self.complete,
+                "processes": [p.as_document() for p in self.processes],
+                "unattributed": list(self.unattributed), "errors": list(self.errors)}
 
 
 @dataclass(frozen=True)
@@ -310,6 +396,9 @@ class LaunchPlan:
     creation_flags: int
     job_limit_flags: int
     timeout_seconds: int
+    #: The SIDs whose processes are observed while the run lasts: the
+    #: runner's and every sandbox account's, sorted.
+    observed_sids: tuple[str, ...] = ()
 
     @property
     def secrets(self) -> tuple[tuple[str, Secret], ...]:
@@ -343,6 +432,7 @@ class LaunchPlan:
             "creation_flags": self.creation_flags,
             "job_limit_flags": self.job_limit_flags,
             "timeout_seconds": self.timeout_seconds,
+            "observed_sids": list(self.observed_sids),
         }
 
 
@@ -443,25 +533,69 @@ def plan_launch(contract: ExecutorContract, *, run_id: str, runner: str, image: 
         creation_flags=CREATION_FLAGS,
         job_limit_flags=JOB_LIMIT_FLAGS,
         timeout_seconds=timeout_seconds,
+        observed_sids=tuple(sorted({principal.sid} | {
+            p.sid for p in contract.principals if p.role is Role.SANDBOX})),
     )
 
 
-def judge_token(plan: LaunchPlan, facts: TokenFacts) -> list[str]:
-    """Every reason the logon's token may not start the plan's process."""
+def judge_token(plan: LaunchPlan, facts: TokenFacts, *,
+                subject: str = "the logon's token") -> list[str]:
+    """Every reason `facts`, a token named `subject`, may not start the plan's
+    process. The one judgement, for the logon's token and the process's."""
     problems: list[str] = []
     if facts.user_sid != plan.account_sid:
-        problems.append(f"the logon's token belongs to {facts.user_sid}, "
+        problems.append(f"{subject} belongs to {facts.user_sid}, "
                         f"not to the runner's {plan.account_sid}")
     if BATCH_LOGON_SID not in facts.groups:
-        problems.append("the logon's token is not a batch logon's")
+        problems.append(f"{subject} is not a batch logon's")
     if INTERACTIVE_LOGON_SID in facts.groups:
-        problems.append("the logon's token is an interactive logon's")
+        problems.append(f"{subject} is an interactive logon's")
     if facts.logon_sid is None or not _SID.fullmatch(facts.logon_sid):
-        problems.append("the logon's token carries no logon SID")
+        problems.append(f"{subject} carries no logon SID")
+    if facts.integrity_rid is None:
+        problems.append(f"{subject}'s integrity level was not read")
+    elif facts.integrity_rid >= SECURITY_MANDATORY_HIGH_RID:
+        problems.append(f"{subject} is at integrity 0x{facts.integrity_rid:x}, "
+                        "not below High")
     if facts.elevated:
-        problems.append("the logon's token is elevated")
+        problems.append(f"{subject} is elevated")
+    if facts.elevation_type is None:
+        problems.append(f"{subject}'s elevation type was not read")
+    elif facts.elevation_type not in ACCEPTABLE_ELEVATION_TYPES:
+        problems.append(f"{subject} has elevation type {facts.elevation_type}, not the "
+                        "default type of a token without a linked token")
+    if facts.linked_token is None:
+        problems.append(f"whether {subject} has a linked token was not read")
+    elif facts.linked_token:
+        problems.append(f"{subject} has a linked token")
     if ADMINISTRATORS_SID in facts.groups:
-        problems.append("the logon's token has Administrators enabled")
+        problems.append(f"{subject} has Administrators enabled")
+    if facts.group_attributes is None:
+        problems.append(f"{subject}'s groups' attributes were not read")
+    else:
+        attributes = dict(facts.group_attributes)
+        administrators = attributes.get(ADMINISTRATORS_SID)
+        if administrators is not None and (
+                administrators & SE_GROUP_ENABLED
+                or not administrators & SE_GROUP_USE_FOR_DENY_ONLY):
+            problems.append(f"{subject} holds Administrators other than deny-only")
+        enabled = frozenset(s for s, a in facts.group_attributes if a & SE_GROUP_ENABLED)
+        if enabled != facts.groups:
+            problems.append(f"{subject}'s enabled groups do not match its groups' "
+                            "attributes")
+    return problems
+
+
+def judge_process_token(plan: LaunchPlan, logon: TokenFacts,
+                        process: TokenFacts) -> list[str]:
+    """Every reason the suspended process's own token may not be resumed: the
+    judgement of `judge_token`, and that it is the judged logon's token."""
+    subject = "the process's token"
+    problems = judge_token(plan, process, subject=subject)
+    if process.user_sid != logon.user_sid or process.logon_sid != logon.logon_sid:
+        problems.append(f"{subject} is not the judged logon's: it belongs to "
+                        f"{process.user_sid} in logon {process.logon_sid}, and the "
+                        f"logon's to {logon.user_sid} in {logon.logon_sid}")
     return problems
 
 

@@ -7,6 +7,7 @@ executor is in this repository.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -19,6 +20,7 @@ from nornyx_forge.executor_contract import (
     ExecutorContract,
     load_contract,
 )
+from nornyx_forge.executor_launch import BATCH_LOGON_SID, TokenFacts
 from nornyx_forge.executor_preflight import (
     LaunchFacts,
     ModuleFacts,
@@ -56,6 +58,19 @@ FILES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 API_SETS = frozenset({"api-ms-win-core-synch-l1-2-0.dll"})
 #: Their bytes: synthetic images whose tables name exactly those modules.
 IMAGES = {path: build_image(static, delayed) for path, (static, delayed) in FILES.items()}
+
+
+def passing_token(user_sid: str = RUNNER, logon_sid: str = "S-1-5-5-0-777",
+                  **overrides: Any) -> TokenFacts:
+    """A token every check of `judge_token` passes: a batch logon at Medium
+    integrity, of the default elevation type, with no linked token, holding
+    Users, the batch group and its logon SID, each enabled."""
+    attributes = ((BATCH_LOGON_SID, 0x7), ("S-1-5-32-545", 0x7), (logon_sid, 0xC0000007))
+    facts = TokenFacts(user_sid=user_sid, logon_sid=logon_sid,
+                       groups=frozenset(s for s, _ in attributes), elevated=False,
+                       integrity_rid=0x2000, group_attributes=tuple(sorted(attributes)),
+                       elevation_type=1, linked_token=False)
+    return dataclasses.replace(facts, **overrides)
 
 
 def sha256_of(path: str) -> str:
