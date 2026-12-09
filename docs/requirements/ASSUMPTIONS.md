@@ -7918,7 +7918,7 @@ verifier's subject and never its verifier.
 ## A-052 A worker may start its provider through the hash-pinned run-act gate, opt-in; the default start is unchanged, and the gate path is refused before any process when anything about it is wrong
 
 **Changed by A-068.** The vector, the console rule and the pin below are A-052's as
-first written. A-068 replaces them: the arguments are one array in an encoded
+first written. A-068 replaces them: the arguments are one array in a
 command, the gate is given Forge's standard input only when it is a pipe, and
 the pin is the gate that takes both. The two transport refusals below no longer
 exist, because neither shape is altered now.
@@ -7977,8 +7977,8 @@ builds either refused shape today: every worker vector carries a prompt with
 spaces, and the value ends in whitespace only when the worker's last argument
 does and holds no space. Both are refused rather than assumed absent or
 carried altered. The windows-runtime job repeats the round trip and both
-alterations (`test_the_vector_reaches_a_powershell_file_parameter_block_unchanged`,
-`test_powershell_alters_each_refused_class`).
+alterations (test_the_vector_reaches_a_powershell_file_parameter_block_unchanged and
+test_powershell_alters_each_refused_class, both since replaced under A-068).
 
 **What the gate process gets.** Only `-Action Run`; nothing in the module
 spells another action or a switch. No credential: Forge holds none for this
@@ -9360,15 +9360,20 @@ a stub with the gate's parameter names:
 1. **`-File` cannot carry an array.** Values after `-ProviderArgs` bind to
    the next positional parameters (`-ProviderArgs a b c` gave `a`, with
    `-Role b` and `-CycleId c`), and a comma list arrives as one string.
-2. **An encoded command can.** `-EncodedCommand` with each value a
-   single-quoted literal delivered every case exactly: values that begin with
-   a dash (`-NoCredential` among them), values that end in whitespace, empty
-   elements, an empty array, every PowerShell single quote (U+0027, U+2018,
-   U+2019, U+201A, U+201B) alone, doubled, tripled and mixed, newlines, C0
-   controls and non-ASCII. A-052's two transport refusals existed only
-   because of the single string; neither shape is altered now.
+2. **A command can.** `-Command` with the whole command as ONE argument,
+   quoted by the Windows command-line convention (`list2cmdline`, what
+   `CreateProcess` receives) and each value a single-quoted literal inside
+   it, delivered every case exactly: values that begin with a dash
+   (`-NoCredential` among them), values that end in whitespace or in a
+   backslash, empty elements, an empty array, every PowerShell single quote
+   (U+0027, U+2018, U+2019, U+201A, U+201B) alone, doubled, tripled and
+   mixed, double quotes and smart double quotes, backslashes before a double
+   quote, newlines, C0 controls, non-ASCII, and goals of 8000 emoji, of 4000
+   single-and-double-quote pairs and of 4000 backslash-quote pairs. A-052's
+   two transport refusals existed only because of the single string; neither
+   shape is altered now.
 3. **Standard input arrives byte for byte.** With `-File` and with
-   `-EncodedCommand -NonInteractive`, the script read exactly the bytes
+   `-Command -NonInteractive`, the script read exactly the bytes
    written to its input, a leading byte-order mark and CRLF included:
    PowerShell consumed none of them first.
 4. **Exit codes pass through.** The script's 0, 10, 20 and 7 came back
@@ -9378,7 +9383,7 @@ a stub with the gate's parameter names:
 **The rule now.** `provider_gate.build_gate_argv` starts
 
     <system directory>\WindowsPowerShell\v1.0\powershell.exe -NoProfile
-      -NonInteractive -ExecutionPolicy <policy> -EncodedCommand <base64>
+      -NonInteractive -ExecutionPolicy <policy> -Command <the command>
 
 whose command, `provider_gate.build_gate_command`, is
 
@@ -9409,41 +9414,49 @@ that is not a pipe replaces "no console". Two refusals are added: a lone
 surrogate in any value, which is not text and cannot be encoded, and, as
 before, a NUL in an argument, which no process's command line holds.
 
-**The length bound.** The command line is the encoded command, so the bound
-is Windows' 32767 UTF-16 code units of THAT line. Each character of a literal
-is one UTF-16 unit of the command (two outside the Basic Multilingual
-Plane), which encoding makes 8/3 characters of the line. A worker's prompt
-around a goal at the Provider Contract's ceiling of 8000 characters comes to
-about 22,300 units whether the goal is ASCII, CJK or emoji, which fits. A
-value made of single quotes counts each one twice. A-052's vector carried
-about 2.7 times as much; nothing Forge builds today reaches the new bound,
-and the preflight refuses what does.
+**The length bound.** Windows' 32767 UTF-16 code units of the line,
+terminator included. A character of a value costs at most two units: one
+outside the Basic Multilingual Plane is two, a single quote is doubled, and a
+double quote, with any backslashes before it, is escaped by the command-line
+convention -- the same cost it has on the direct path. The Provider Contract
+bounds a goal at 8000 characters as Python counts them, so a goal at the
+ceiling fits through either worker whatever it holds; the tests carry nine
+such goals, the costliest among them, through both. The preflight refuses
+what does not fit.
 
-**Tests.** `tests/test_provider_gate.py`, 61 -> 73:
+**Why not `-EncodedCommand`.** It carries the same command as base64 of its
+UTF-16LE bytes: 8/3 characters of the line per unit of the command. A goal of
+8000 emoji, which the contract accepts, makes a line of over 43,000 units and
+would be refused. The first version of this change used it; a review found
+that goal refused, and `-Command`, measured as above, carries it.
+
+**Tests.** `tests/test_provider_gate.py`, 61 -> 87:
 - the exact vector and the whole command for each worker, read back from the
   command's own literals;
 - the skeleton with every literal blanked: exactly one action, `Run`, and no
   other parameter, whatever the arguments say;
 - sixteen argument shapes a command line misreads, each carried unchanged;
 - a NUL, a lone surrogate and an over-long line refused;
-- a goal at the contract's ceiling fitting in four scripts;
+- a goal at the contract's ceiling, in nine shapes including the
+  costliest, fitting through each worker;
 - a standard input that is not a pipe refused before the script is read;
 - the runner passing descriptor 0 with no capture and no timeout.
 
 On Windows, and run without a skip by the windows-runtime job:
-- every transport case through a real `powershell.exe -EncodedCommand`,
-  with a stub path holding quotes and non-ASCII;
+- every transport case through a real `powershell.exe -Command`, with a
+  stub path holding quotes and non-ASCII, goals at the ceiling included;
 - `-File` shown misbinding an array;
 - a script refused under two execution policies exiting 1;
 - the input check passing a pipe and refusing the NUL device and a file;
 - a process given a pipe starting the stub through the module's own runner,
   the stub reading every byte written, so Forge read none.
 
-Each guard was broken once by hand (thirteen breaks: the quote doubling,
+Each guard was broken once by hand (fourteen breaks: the quote doubling,
 the four other quote characters, `Stop`, the exit status,
 `-NonInteractive`, the pipe check passing anything, the pipe check passing
 a console, the check skipped, descriptor 0 not passed, a NUL, a surrogate,
-the length bound, the old pin), and each break failed a test.
+the length bound, the old pin, and `-EncodedCommand` restored), and each
+break failed a test.
 
 **Assumed.** That the caller connects Forge's standard input to a pipe
 carrying exactly the run's credential line, and closes it. Forge cannot see

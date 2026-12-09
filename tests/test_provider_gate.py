@@ -2,7 +2,7 @@ r"""The opt-in provider start through the hash-pinned run-act gate.
 
 What is held here, and how. No provider is started and no gate is run: every
 test that reaches the start replaces the runner with a recorder, or -- in the
-Windows-only tests -- starts a real `powershell.exe -EncodedCommand` on a STUB
+Windows-only tests -- starts a real `powershell.exe -Command` on a STUB
 written by this module, which has the gate's parameter names and nothing else
 of it. It starts no process; it reports what each parameter received, and the
 bytes of its standard input, as base64. The Windows-only tests measure
@@ -27,8 +27,9 @@ Groups:
   released after the run and on every refusal after the read;
 - eligibility unchanged in both modes;
 - on Windows: the round trip of an argument array through a real
-  `powershell.exe -EncodedCommand` (dashes, trailing whitespace, empty
-  elements, every single-quote character, newlines, non-ASCII), `-File`
+  `powershell.exe -Command` (dashes, trailing whitespace, empty elements,
+  every single-quote character, double quotes and backslashes, newlines,
+  non-ASCII, and goals at the Provider Contract's ceiling), `-File`
   shown unable to carry an array, the held script refusing writers while
   PowerShell still reads it, a script PowerShell refuses to run never read as
   exit 0, the input check accepting only a pipe, the gate reading Forge's
@@ -57,6 +58,7 @@ from nornyx_forge.codex_worker import CodexWorker
 from nornyx_forge.provider_contract import (
     PROVIDER_CONFINEMENT,
     TIMEOUT_RETURNCODE,
+    ProviderTask,
     UNAVAILABLE_RETURNCODE,
     classify_result,
     governed_build_eligibility,
@@ -190,9 +192,9 @@ def _unquoted(literal: str) -> str:
 
 
 def _command(argv: tuple[str, ...]) -> str:
-    """The PowerShell command a vector carries: the text after -EncodedCommand."""
-    assert argv[-2] == "-EncodedCommand"
-    return base64.b64decode(argv[-1], validate=True).decode("utf-16-le")
+    """The PowerShell command a vector carries: the argument after -Command."""
+    assert argv[-2] == "-Command"
+    return argv[-1]
 
 
 def _expected_command(script, role: str, exe: str, args) -> str:
@@ -244,7 +246,7 @@ def test_the_gate_vector_is_exact_and_carries_todays_worker_arguments(
     result = _run_gate(worker_class(exe, launch=_launch(script, exe, role)), tmp_path)
     [(argv, env, cwd)] = seams.calls
     assert argv[:-1] == (POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
-                         "Bypass", "-EncodedCommand")
+                         "Bypass", "-Command")
     assert _command(argv) == _expected_command(script, role, exe, direct[1:])
     assert _carried_args(argv) == list(direct[1:])
     assert direct[0] == exe and result.command == argv and cwd == SYSTEM
@@ -260,7 +262,7 @@ def test_build_gate_argv_spells_only_the_run_action():
     literals = [node.value for node in ast.walk(tree)
                 if isinstance(node, ast.Constant) and isinstance(node.value, str)]
     assert [value for value in literals if value.startswith("-")] == [
-        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "-EncodedCommand"]
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "-Command"]
     argv = build_gate_argv(_launch(), ("-p", "x y", "-NoCredential", "-Action Release"),
                            system_dir=SYSTEM)
     skeleton = _LITERAL.sub("''", _command(argv))
@@ -450,7 +452,7 @@ def test_a_nul_a_lone_surrogate_and_an_over_long_line_are_refused_before_any_pro
     not text: neither is carried. The length bound is Windows'."""
     _no_process(monkeypatch)
     for args, words in ((("-p", "a\0b c"), "holds a NUL"), (("-p", "a\ud800b"), "lone surrogate"),
-                        (("-p", "x " * 6200), "over Windows' 32767")):
+                        (("-p", "x " * 16500), "over Windows' 32767")):
         result = provider_gate.launch_through_gate(
             _launch(script), (CLAUDE_EXE, *args), role="builder", goal="g",
             worker="Claude Code worker")
@@ -468,17 +470,33 @@ def test_a_nul_a_lone_surrogate_and_an_over_long_line_are_refused_before_any_pro
     assert seams.calls == []
 
 
-@pytest.mark.parametrize("text", ["x" * 8000, "\u4e2d" * 8000, "\U0001F600" * 4000,
-                                  "caf\u00e9 " * 1600], ids=["ascii", "cjk", "emoji", "mixed"])
-def test_a_goal_at_the_provider_contracts_ceiling_fits_the_command_line(text, tmp_path,
-                                                                        monkeypatch, script,
-                                                                        seams):
-    """The Provider Contract refuses a task goal over 8000 characters. Each
-    character of a literal is two bytes of the encoded command whatever it is
-    (one outside the Basic Multilingual Plane is two characters), so a goal at
-    the ceiling, wrapped in a worker's prompt, is within Windows' bound."""
-    monkeypatch.setattr(ClaudeCodeWorker, "available", lambda self: True)
-    result = ClaudeCodeWorker(CLAUDE_EXE, launch=_launch(script)).run(
+#: Goals of exactly the Provider Contract's ceiling, 8000 characters as it
+#: counts them (`len`), in the shapes that cost the most of the command line:
+#: two UTF-16 units each outside the Basic Multilingual Plane, a single quote
+#: doubled, a double quote escaped, and a backslash before one escaped too.
+CEILING_GOALS = {
+    "ascii": "x" * 8000, "cjk": "\u4e2d" * 8000, "emoji": "\U0001F600" * 8000,
+    "mixed": "caf\u00e9 " * 1600, "single-quotes": "'" * 8000,
+    "curly-quotes": "\u2019" * 8000, "double-quotes": '"' * 8000,
+    "backslash-quote": '\\"' * 4000, "worst-mix": "\U0001F600'\"\u2018" * 2000,
+}
+assert all(len(goal) == 8000 for goal in CEILING_GOALS.values())
+
+
+@pytest.mark.parametrize("text", list(CEILING_GOALS.values()), ids=list(CEILING_GOALS))
+@pytest.mark.parametrize("worker_class, exe, role", [
+    (ClaudeCodeWorker, CLAUDE_EXE, "claude"), (CodexWorker, CODEX_EXE, "codex")],
+    ids=["claude", "codex"])
+def test_a_goal_at_the_provider_contracts_ceiling_fits_the_command_line(
+        text, worker_class, exe, role, tmp_path, monkeypatch, script, seams):
+    """The Provider Contract refuses a task goal over 8000 characters, counted
+    as Python counts them. Whatever those characters are, each costs at most
+    two UTF-16 units of the line, so a goal at the ceiling, inside either
+    worker's prompt, is carried and is within Windows' bound."""
+    ProviderTask(role="builder", goal=text, workspace=str(tmp_path),
+                 allowed_tools=("Read", "Write")).validate()
+    monkeypatch.setattr(worker_class, "available", lambda self: True)
+    result = worker_class(exe, launch=_launch(script, exe, role)).run(
         role="builder", goal=text, workspace=tmp_path, allowed_tools=("Read", "Write"),
         max_turns=7, timeout_seconds=30)
     assert result.returncode == provider_gate.GATE_RAN_RETURNCODE, result.output
@@ -640,16 +658,16 @@ def test_a_start_failure_is_unavailable_only_when_powershell_is_not_found(
 
 def test_the_length_preflight_counts_utf16_code_units(tmp_path, monkeypatch, script, seams):
     """`CreateProcessW` bounds the line at 32767 UTF-16 code units, and the
-    preflight counts exactly that. The encoded line is ASCII; a character
-    outside the Basic Multilingual Plane is two UTF-16 units of the command it
-    encodes, so 4000 emoji make the same line length as 8000 letters."""
+    preflight counts exactly that: a character outside the Basic Multilingual
+    Plane is two units, so 8000 emoji make a line 8000 units longer than 8000
+    letters, and an ASCII line is as many units as characters."""
     _no_process(monkeypatch)
     letters = build_gate_argv(_launch(script), ("-p", "x" * 8000), system_dir=SYSTEM)
-    emoji = build_gate_argv(_launch(script), ("-p", "\U0001F600" * 4000), system_dir=SYSTEM)
-    line = subprocess.list2cmdline(emoji)
-    assert line.isascii() and len(line) == len(subprocess.list2cmdline(letters))
-    assert provider_gate._command_line_units(emoji) == len(line) + 1
-    longer = ("-p", "x" * 12500)
+    emoji = build_gate_argv(_launch(script), ("-p", "\U0001F600" * 8000), system_dir=SYSTEM)
+    units = provider_gate._command_line_units
+    assert units(emoji) - units(letters) == 8000
+    assert units(letters) == len(subprocess.list2cmdline(letters)) + 1
+    longer = ("-p", "x" * 33000)
     assert provider_gate._command_line_units(
         build_gate_argv(_launch(script), longer, system_dir=SYSTEM)) > provider_gate.WINDOWS_COMMAND_LINE_LIMIT
     result = provider_gate.launch_through_gate(
@@ -789,6 +807,13 @@ TRANSPORT_CASES = {
     "codex-shape": ("exec", "--json", "--cd", "C:\\work space\\p", "--skip-git-repo-check",
                     "--sandbox", "workspace-write", "--color", "never", 'You are\n"x"'),
     "long": ("-p", "word " * 1600),
+    "double-quotes-and-backslashes": ('"', '""', "\\", '\\"', '\\\\"', "a\\", "\u201c",
+                                      "\u201d", "\u201e", "\"\u201c x \u201d\"",
+                                      '\\" ; calc ; "', "'\"'", "\"'", "a b\\", "\\\\",
+                                      "x\\\\"),
+    "contract-ceiling-emoji": ("-p", "\U0001F600" * 8000),
+    "contract-ceiling-quotes": ("-p", "'\"" * 4000),
+    "contract-ceiling-backslash-quote": ("-p", '\\"' * 4000),
 }
 
 
@@ -846,7 +871,7 @@ def test_the_vector_reaches_a_powershell_parameter_block_unchanged(tmp_path):
 
 @windows_only
 def test_a_powershell_file_vector_cannot_carry_an_argument_array(tmp_path):
-    """Why the vector is an encoded command, measured: through `-File`, values
+    """Why the vector is a command, measured: through `-File`, values
     after -ProviderArgs are bound to the next positional parameters, and a
     comma list arrives as one string."""
     stub = _stub(tmp_path)

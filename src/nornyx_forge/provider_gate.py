@@ -11,7 +11,7 @@ on a gate script instead, with exactly this vector:
 
     <system directory>\\WindowsPowerShell\\v1.0\\powershell.exe
         -NoProfile -NonInteractive -ExecutionPolicy <policy>
-        -EncodedCommand <base64 of the UTF-16LE command below>
+        -Command <the command below, as one argument>
 
 and that command:
 
@@ -29,8 +29,18 @@ U+2019, U+201A, U+201B), each of which is doubled, so nothing in a value is
 ever parsed -- a value beginning with a dash is not a parameter name, and one
 ending in whitespace keeps it. An array cannot be passed through `-File`:
 measured on Windows PowerShell 5.1, values after `-ProviderArgs` bind to the
-next positional parameters, and a comma list arrives as one string. Hence the
-encoded command.
+next positional parameters, and a comma list arrives as one string. Hence a
+command.
+
+The command is ONE argument, quoted by the Windows command-line convention
+(`subprocess.list2cmdline`, which is what `CreateProcess` receives), and
+powershell.exe reverses that quoting: measured on Windows PowerShell 5.1 for
+every case in this module's tests, double quotes, backslashes before them,
+smart double quotes and backslashes at a value's end included. It is not
+`-EncodedCommand`. That carries the same command as base64 of its UTF-16LE
+bytes, 8/3 characters of the line per UTF-16 unit, so a goal the Provider
+Contract accepts -- 8000 characters, each of which may be two units -- would
+not fit Windows' bound.
 
 The command stops at its first error and exits with the script's own status,
 so a script PowerShell will not run (its execution policy refuses it, or it
@@ -62,11 +72,11 @@ exists, and each is reported as a `WorkerResult` in the Provider Contract's
   * an argument holding a NUL, which no process's command line can hold, or
     any value holding a lone surrogate, which is not text;
   * a command line longer than Windows accepts (32767 UTF-16 code units,
-    terminator included). Each character of a literal is one UTF-16 unit of
-    the command (two outside the Basic Multilingual Plane), and the encoding
-    makes each unit 8/3 characters of the line, so a goal at the Provider
-    Contract's ceiling of 8000 characters fits with room to spare; a value of
-    single quotes counts each one twice;
+    terminator included). A character of a value costs at most two units of
+    the line: one outside the Basic Multilingual Plane is two, a single quote
+    is doubled, and a double quote, with any backslashes before it, is
+    escaped by the command-line convention. So a goal at the Provider
+    Contract's ceiling of 8000 characters fits whatever it holds;
   * a standard input that is not a pipe (above);
   * a gate script whose bytes do not have the SHA-256 `PINNED_RUN_ACT_SHA256`,
     or that cannot be read as one regular file.
@@ -124,7 +134,6 @@ line in UTF-16 code units, as `CreateProcessW` does.
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import os
 import re
@@ -258,7 +267,7 @@ def build_gate_argv(launch: GateLaunch, worker_args: Sequence[str], *,
         "-NoProfile",
         "-NonInteractive",
         "-ExecutionPolicy", launch.execution_policy,
-        "-EncodedCommand", base64.b64encode(command.encode("utf-16-le")).decode("ascii"),
+        "-Command", command,
     )
 
 
@@ -400,7 +409,7 @@ def _field_problem(launch: GateLaunch, command: Sequence[str]) -> str | None:
 
 
 def _arguments_problem(launch: GateLaunch, command: Sequence[str]) -> str | None:
-    """What the encoded command cannot carry: a NUL, which no process's
+    """What the command line cannot carry: a NUL, which no process's
     command line holds, and a lone surrogate, which is not text."""
     if any("\0" in item for item in command[1:]):
         return "an argument holds a NUL"

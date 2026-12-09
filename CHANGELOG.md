@@ -4,19 +4,21 @@
 
 - The gate launch carries the worker's arguments as one array and hands the
   gate Forge's own standard input (A-068). `provider_gate` now starts Windows
-  PowerShell with `-NonInteractive -EncodedCommand`, whose command calls the
+  PowerShell with `-NonInteractive -Command`, whose one argument calls the
   gate with `-ProviderArgs` as a `[string[]]` of single-quoted literals, one
   per argument, quotes doubled. Measured on PowerShell 5.1: `-File` cannot
-  carry an array, and the encoded command delivers every case exactly, so
-  A-052's two transport refusals (a value read as a parameter name, trailing
+  carry an array, and the command delivers every case exactly, so A-052's
+  two transport refusals (a value read as a parameter name, trailing
   whitespace) are gone. The gate reads the run's credential from its standard
   input; Forge passes its own descriptor 0 on unread and refuses before any
   process unless it is a pipe (no console, file or NUL device), so Forge holds
   and reads no credential. A script PowerShell refuses to run exits 1, never
-  0. A NUL or a lone surrogate is refused; the length bound is Windows' on the
-  encoded line, which a goal at the Provider Contract's 8000-character ceiling
-  fits. `PINNED_RUN_ACT_SHA256` moves to the gate that takes both
-  (`2b788b7d…34b3`). Nothing in Forge passes a `launch` yet.
+  0. A NUL or a lone surrogate is refused. Each character costs at most two
+  units of the line, so a goal at the Provider Contract's 8000-character
+  ceiling fits whatever it holds; `-EncodedCommand` was not used because its
+  base64 would refuse a goal of 8000 emoji. `PINNED_RUN_ACT_SHA256` moves
+  to the gate that takes both (`2b788b7d…34b3`). Nothing in Forge passes a
+  `launch` yet.
 
 - Staging and import across the run-act gate's boundary (A-055).
   `gate_handoff.stage_inputs` writes one run's read-only input stage for a

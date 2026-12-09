@@ -337,21 +337,21 @@ EXPECTED_SKIPS = {
     # system-directory reads, and a real pipe. The windows-runtime job runs
     # tests/test_provider_gate.py and refuses a skip.
     "tests/test_provider_gate.py::test_the_vector_reaches_a_powershell_parameter_block_unchanged":
-        "Windows is the SUBJECT of all eight: they start a real Windows PowerShell 5.1 (powershell.exe -EncodedCommand, and -File once to show it cannot carry an array) on a stub written by the test, hold a file with a Windows share mode, read the standard input's file type and the system directory through kernel32, and hand a real pipe to the gate process. Off Windows none of these exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_provider_gate.py and refuses a skip, so every one of them executes on the platform it concerns; the refusals and the command they explain are also held on every platform by the module's other tests, which drive the same code with an injected runner.",
+        "Windows is the SUBJECT of all eight: they start a real Windows PowerShell 5.1 (powershell.exe -Command, and -File once to show it cannot carry an array) on a stub written by the test, hold a file with a Windows share mode, read the standard input's file type and the system directory through kernel32, and hand a real pipe to the gate process. Off Windows none of these exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_provider_gate.py and refuses a skip, so every one of them executes on the platform it concerns; the refusals and the command they explain are also held on every platform by the module's other tests, which drive the same code with an injected runner.",
     "tests/test_provider_gate.py::test_a_powershell_file_vector_cannot_carry_an_argument_array":
-        "Windows is the SUBJECT of all eight: they start a real Windows PowerShell 5.1 (powershell.exe -EncodedCommand, and -File once to show it cannot carry an array) on a stub written by the test, hold a file with a Windows share mode, read the standard input's file type and the system directory through kernel32, and hand a real pipe to the gate process. Off Windows none of these exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_provider_gate.py and refuses a skip, so every one of them executes on the platform it concerns; the refusals and the command they explain are also held on every platform by the module's other tests, which drive the same code with an injected runner.",
+        "Windows is the SUBJECT of all eight: they start a real Windows PowerShell 5.1 (powershell.exe -Command, and -File once to show it cannot carry an array) on a stub written by the test, hold a file with a Windows share mode, read the standard input's file type and the system directory through kernel32, and hand a real pipe to the gate process. Off Windows none of these exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_provider_gate.py and refuses a skip, so every one of them executes on the platform it concerns; the refusals and the command they explain are also held on every platform by the module's other tests, which drive the same code with an injected runner.",
     "tests/test_provider_gate.py::test_a_script_powershell_refuses_to_run_never_reads_as_exit_zero":
-        "Windows is the SUBJECT of all eight: they start a real Windows PowerShell 5.1 (powershell.exe -EncodedCommand, and -File once to show it cannot carry an array) on a stub written by the test, hold a file with a Windows share mode, read the standard input's file type and the system directory through kernel32, and hand a real pipe to the gate process. Off Windows none of these exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_provider_gate.py and refuses a skip, so every one of them executes on the platform it concerns; the refusals and the command they explain are also held on every platform by the module's other tests, which drive the same code with an injected runner.",
+        "Windows is the SUBJECT of all eight: they start a real Windows PowerShell 5.1 (powershell.exe -Command, and -File once to show it cannot carry an array) on a stub written by the test, hold a file with a Windows share mode, read the standard input's file type and the system directory through kernel32, and hand a real pipe to the gate process. Off Windows none of these exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_provider_gate.py and refuses a skip, so every one of them executes on the platform it concerns; the refusals and the command they explain are also held on every platform by the module's other tests, which drive the same code with an injected runner.",
     "tests/test_provider_gate.py::test_the_held_script_refuses_writers_while_powershell_still_reads_it":
-        "Windows is the SUBJECT of all eight: they start a real Windows PowerShell 5.1 (powershell.exe -EncodedCommand, and -File once to show it cannot carry an array) on a stub written by the test, hold a file with a Windows share mode, read the standard input's file type and the system directory through kernel32, and hand a real pipe to the gate process. Off Windows none of these exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_provider_gate.py and refuses a skip, so every one of them executes on the platform it concerns; the refusals and the command they explain are also held on every platform by the module's other tests, which drive the same code with an injected runner.",
+        "Windows is the SUBJECT of all eight: they start a real Windows PowerShell 5.1 (powershell.exe -Command, and -File once to show it cannot carry an array) on a stub written by the test, hold a file with a Windows share mode, read the standard input's file type and the system directory through kernel32, and hand a real pipe to the gate process. Off Windows none of these exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_provider_gate.py and refuses a skip, so every one of them executes on the platform it concerns; the refusals and the command they explain are also held on every platform by the module's other tests, which drive the same code with an injected runner.",
     "tests/test_provider_gate.py::test_the_whole_gate_path_runs_the_stub_through_each_worker":
-        "Windows is the SUBJECT of all eight: they start a real Windows PowerShell 5.1 (powershell.exe -EncodedCommand, and -File once to show it cannot carry an array) on a stub written by the test, hold a file with a Windows share mode, read the standard input's file type and the system directory through kernel32, and hand a real pipe to the gate process. Off Windows none of these exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_provider_gate.py and refuses a skip, so every one of them executes on the platform it concerns; the refusals and the command they explain are also held on every platform by the module's other tests, which drive the same code with an injected runner.",
+        "Windows is the SUBJECT of all eight: they start a real Windows PowerShell 5.1 (powershell.exe -Command, and -File once to show it cannot carry an array) on a stub written by the test, hold a file with a Windows share mode, read the standard input's file type and the system directory through kernel32, and hand a real pipe to the gate process. Off Windows none of these exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_provider_gate.py and refuses a skip, so every one of them executes on the platform it concerns; the refusals and the command they explain are also held on every platform by the module's other tests, which drive the same code with an injected runner.",
     "tests/test_provider_gate.py::test_the_input_check_accepts_only_a_pipe":
-        "Windows is the SUBJECT of all eight: they start a real Windows PowerShell 5.1 (powershell.exe -EncodedCommand, and -File once to show it cannot carry an array) on a stub written by the test, hold a file with a Windows share mode, read the standard input's file type and the system directory through kernel32, and hand a real pipe to the gate process. Off Windows none of these exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_provider_gate.py and refuses a skip, so every one of them executes on the platform it concerns; the refusals and the command they explain are also held on every platform by the module's other tests, which drive the same code with an injected runner.",
+        "Windows is the SUBJECT of all eight: they start a real Windows PowerShell 5.1 (powershell.exe -Command, and -File once to show it cannot carry an array) on a stub written by the test, hold a file with a Windows share mode, read the standard input's file type and the system directory through kernel32, and hand a real pipe to the gate process. Off Windows none of these exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_provider_gate.py and refuses a skip, so every one of them executes on the platform it concerns; the refusals and the command they explain are also held on every platform by the module's other tests, which drive the same code with an injected runner.",
     "tests/test_provider_gate.py::test_the_gate_reads_forges_standard_input_and_forge_reads_none_of_it":
-        "Windows is the SUBJECT of all eight: they start a real Windows PowerShell 5.1 (powershell.exe -EncodedCommand, and -File once to show it cannot carry an array) on a stub written by the test, hold a file with a Windows share mode, read the standard input's file type and the system directory through kernel32, and hand a real pipe to the gate process. Off Windows none of these exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_provider_gate.py and refuses a skip, so every one of them executes on the platform it concerns; the refusals and the command they explain are also held on every platform by the module's other tests, which drive the same code with an injected runner.",
+        "Windows is the SUBJECT of all eight: they start a real Windows PowerShell 5.1 (powershell.exe -Command, and -File once to show it cannot carry an array) on a stub written by the test, hold a file with a Windows share mode, read the standard input's file type and the system directory through kernel32, and hand a real pipe to the gate process. Off Windows none of these exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_provider_gate.py and refuses a skip, so every one of them executes on the platform it concerns; the refusals and the command they explain are also held on every platform by the module's other tests, which drive the same code with an injected runner.",
     "tests/test_provider_gate.py::test_the_system_directory_is_the_operating_systems_not_the_environments":
-        "Windows is the SUBJECT of all eight: they start a real Windows PowerShell 5.1 (powershell.exe -EncodedCommand, and -File once to show it cannot carry an array) on a stub written by the test, hold a file with a Windows share mode, read the standard input's file type and the system directory through kernel32, and hand a real pipe to the gate process. Off Windows none of these exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_provider_gate.py and refuses a skip, so every one of them executes on the platform it concerns; the refusals and the command they explain are also held on every platform by the module's other tests, which drive the same code with an injected runner.",
+        "Windows is the SUBJECT of all eight: they start a real Windows PowerShell 5.1 (powershell.exe -Command, and -File once to show it cannot carry an array) on a stub written by the test, hold a file with a Windows share mode, read the standard input's file type and the system directory through kernel32, and hand a real pipe to the gate process. Off Windows none of these exists, which is why every one of them skips. The property is not weakened: the windows-runtime CI job runs tests/test_provider_gate.py and refuses a skip, so every one of them executes on the platform it concerns; the refusals and the command they explain are also held on every platform by the module's other tests, which drive the same code with an injected runner.",
     "tests/test_provider_authority_boundary.py::test_the_rebuild_leaves_no_readable_instant_at_any_destination_shape":
         "The shape matrix skips the cells this HOST cannot build, with the operating system's own refusal as the reason. On Windows os.symlink raises [WinError 1314] A required privilege is not held by the client without SeCreateSymbolicLinkPrivilege, so the three symlink shapes skip; on Linux they build and the two junction shapes skip instead. EXPECTED_SKIP_CASES caps this identity at three, which is the larger of the two platform counts, so a fourth skipping parameter is a diff. The predicate these cells would exercise is measured against synthesised attributes in test_the_directory_entry_predicate_answers_the_shapes_this_host_cannot_build.",
     # A-055's junctions and named data streams. Windows is the subject, as for
@@ -1092,16 +1092,17 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # floor band(61) = 55: gate exits 124, 127 and 255 each classified error
     # with the status kept in the output, a start failure unavailable only
     # when PowerShell is not found (three cases), and the length preflight in
-    # UTF-16 code units. 61 -> 73 for A-068, floor band(73) = 66: the vector
-    # is an encoded command whose arguments are one array of literals, so the
+    # UTF-16 code units. 61 -> 87 for A-068, floor band(87) = 79: the vector
+    # is a command whose arguments are one array of literals, so the
     # parameter-name and trailing-whitespace refusals become sixteen cases of
     # shapes carried unchanged; a NUL, a lone surrogate and an over-long line
-    # refused; a goal at the Provider Contract's ceiling fitting in four
-    # scripts; the gate given Forge's standard input, refused unless it is a
-    # pipe; and on Windows, -File shown unable to carry an array, a script
-    # PowerShell refuses to run never read as exit 0 (two policies), the input
-    # check accepting only a pipe, and the gate reading the pipe Forge did not.
-    "tests/test_provider_gate.py": 66,
+    # refused; a goal at the Provider Contract's ceiling, in nine shapes
+    # including the costliest, fitting through each worker (eighteen cases);
+    # the gate given Forge's standard input, refused unless it is a pipe; and
+    # on Windows, -File shown unable to carry an array, a script PowerShell
+    # refuses to run never read as exit 0 (two policies), the input check
+    # accepting only a pipe, and the gate reading the pipe Forge did not.
+    "tests/test_provider_gate.py": 79,
     # A-055's run-act gate boundary model, pure: 117 collected at
     # introduction, floor at band(117) = 106. Every path spelling accepted or
     # refused, collisions, the gate's name spelling, the Forge-owned import
@@ -3205,25 +3206,25 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 #
 # THE GATE LAUNCH CARRIES AN ARGUMENT ARRAY AND FORGE'S STANDARD INPUT
 # (A-068), measured from a fresh collection of this tree:
-# tests/test_provider_gate.py grows 61 -> 73, floor band(61) = 55 ->
-# band(73) = 66. 8141 collect across 167 modules; the module-floor sum rises
-# by 11 to 7409 and the aggregate follows to 7417, keeping the same 8 above
-# it; band(n) 7317 -> 7327, the room below what collects 723 -> 724, and the
-# slack the bands grant 731 -> 732. THE MODULE'S DECLARED SKIPS GO FROM SIX
+# tests/test_provider_gate.py grows 61 -> 87, floor band(61) = 55 ->
+# band(87) = 79. 8155 collect across 167 modules; the module-floor sum rises
+# by 24 to 7422 and the aggregate follows to 7430, keeping the same 8 above
+# it; band(n) 7317 -> 7340, the room below what collects 723 -> 725, and the
+# slack the bands grant 731 -> 733. THE MODULE'S DECLARED SKIPS GO FROM SIX
 # IDENTITIES TO EIGHT, nine cases: one renamed, the console check replaced by
 # the pipe check, the refused-class demonstration replaced by -File's, and
 # two added, one of them two policies (EXPECTED_SKIP_CASES). The
 # windows-runtime job runs the module and refuses a skip, and its floor
-# moves 1015 -> 1027: its sixteen modules now carry 1033.
+# moves 1015 -> 1041: its sixteen modules now carry 1047.
 #
 # (rows below):
 #
-#     collected across tests/     8141   (167 modules)
-#     sum of the module floors    7409
-#     band(8141) = ceil(0.9*n)    7327
-#     MINIMUM_COLLECTED           7417
+#     collected across tests/     8155   (167 modules)
+#     sum of the module floors    7422
+#     band(8155) = ceil(0.9*n)    7340
+#     MINIMUM_COLLECTED           7430
 #     above the module sum          8
-#     below what collects         724
+#     below what collects         725
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3445,7 +3446,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 731 in total, and the aggregate refuses
+# per-module bands already grant 733 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3714,7 +3715,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7417
+MINIMUM_COLLECTED = 7430
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
