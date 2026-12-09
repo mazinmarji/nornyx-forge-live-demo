@@ -2,12 +2,13 @@ r"""The opt-in provider start through the hash-pinned run-act gate.
 
 What is held here, and how. No provider is started and no gate is run: every
 test that reaches the start replaces the runner with a recorder, or -- in the
-Windows-only tests -- starts a real `powershell.exe -File` on a STUB written
-by this module, which has the gate's parameter names and nothing else of it.
-It reads no credential and starts no process; it reports what each parameter
-received, as base64 of UTF-8. The Windows-only tests measure TRANSPORT ONLY:
-that the vector this module builds reaches a PowerShell 5.1 parameter block as
-it was sent. They establish nothing about the gate itself.
+Windows-only tests -- starts a real `powershell.exe -EncodedCommand` on a STUB
+written by this module, which has the gate's parameter names and nothing else
+of it. It starts no process; it reports what each parameter received, and the
+bytes of its standard input, as base64. The Windows-only tests measure
+TRANSPORT ONLY: that the vector this module builds reaches a PowerShell 5.1
+parameter block as it was sent, and that the gate process reads the standard
+input Forge was given. They establish nothing about the gate itself.
 
 Groups:
 
@@ -17,18 +18,22 @@ Groups:
   `subprocess.run` call, `_provider_env()` and the timeout, and the gate code
   never reached;
 - the refusals, each before any process: a mismatched or unreadable script,
-  no console, no system directory, every malformed field, a `-ProviderArgs`
-  value PowerShell would read as a parameter name, a NUL, an over-long line;
+  a standard input that is not a pipe, no system directory, every malformed
+  field, a NUL, a lone surrogate, an over-long line; and the shapes a command
+  line would misread, carried rather than refused;
 - the environment: constructed, the allowlist only, no key name or value, and
   PowerShell named by the system directory, never by PATH or SystemRoot;
 - the exit-code mapping through an injected runner, and the script's hold
   released after the run and on every refusal after the read;
 - eligibility unchanged in both modes;
-- on Windows: the round trip through a real `powershell.exe -File` (quotes,
-  newlines, non-ASCII), the refused class shown misbound by PowerShell, the
-  held script refusing writers while PowerShell still reads it, the console
-  check refusing a NUL device and a pipe, and the system directory read from
-  the operating system.
+- on Windows: the round trip of an argument array through a real
+  `powershell.exe -EncodedCommand` (dashes, trailing whitespace, empty
+  elements, every single-quote character, newlines, non-ASCII), `-File`
+  shown unable to carry an array, the held script refusing writers while
+  PowerShell still reads it, a script PowerShell refuses to run never read as
+  exit 0, the input check accepting only a pipe, the gate reading Forge's
+  standard input unread, and the system directory read from the operating
+  system.
 """
 
 from __future__ import annotations
@@ -39,6 +44,7 @@ import dataclasses
 import hashlib
 import inspect
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path, PureWindowsPath
@@ -68,7 +74,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 #: Written out here, not read from the module: the value the reviewed gate
 #: script hashes to. A change to the module's constant is a red test.
-REVIEWED_RUN_ACT_SHA256 = "8830b243ff911a5c1aaaa026cb30a259d8bfc070ae6e6753a2096f8b1c7441e1"
+REVIEWED_RUN_ACT_SHA256 = "2b788b7d7bf0d2a9b36175d128c077f4bcf526d99501888a31ce5dfc130034b3"
 
 SYSTEM = "C:\\Windows\\System32"
 POWERSHELL = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
@@ -111,12 +117,12 @@ def script(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def seams(monkeypatch: pytest.MonkeyPatch) -> Recorder:
     """The Windows-only defaults replaced, for a run on any host: a system
-    directory, a console, and a recording runner. The script read is the real
-    one."""
+    directory, a standard input that is a pipe, and a recording runner. The
+    script read is the real one."""
     recorder = Recorder()
     monkeypatch.setattr(provider_gate, "_system_directory", lambda: SYSTEM)
-    monkeypatch.setattr(provider_gate, "_has_console", lambda: True)
-    monkeypatch.setattr(provider_gate, "_run_on_console", recorder)
+    monkeypatch.setattr(provider_gate, "_input_is_pipe", lambda: True)
+    monkeypatch.setattr(provider_gate, "_run_with_standard_input", recorder)
     return recorder
 
 
@@ -162,6 +168,52 @@ def _refused(result) -> None:
     assert "refused before any process started" in result.output
 
 
+#: PowerShell's single-quote characters: inside a single-quoted string each
+#: one ends it, and each doubled is that character once.
+SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b"
+_LITERAL = re.compile("'(?:[^" + SINGLE_QUOTES + "]|[" + SINGLE_QUOTES + "]{2})*'")
+
+
+def _quoted(text: str) -> str:
+    """This module's own spelling of a PowerShell single-quoted literal, written
+    out here, not read from the module under test."""
+    return "'" + "".join(c + c if c in SINGLE_QUOTES else c for c in text) + "'"
+
+
+def _unquoted(literal: str) -> str:
+    body = literal[1:-1]
+    out, i = [], 0
+    while i < len(body):
+        out.append(body[i])
+        i += 2 if body[i] in SINGLE_QUOTES else 1
+    return "".join(out)
+
+
+def _command(argv: tuple[str, ...]) -> str:
+    """The PowerShell command a vector carries: the text after -EncodedCommand."""
+    assert argv[-2] == "-EncodedCommand"
+    return base64.b64decode(argv[-1], validate=True).decode("utf-16-le")
+
+
+def _expected_command(script, role: str, exe: str, args) -> str:
+    return ("$ErrorActionPreference = 'Stop'; & " + _quoted(str(script))
+            + " -Action Run -AuthorizedSha256 " + _quoted(provider_gate.PINNED_RUN_ACT_SHA256)
+            + " -Role " + _quoted(role) + " -ProviderExe " + _quoted(exe)
+            + " -ProviderArgs ([string[]]@(" + ", ".join(_quoted(a) for a in args)
+            + ")); exit $LASTEXITCODE")
+
+
+def _carried_args(argv: tuple[str, ...]) -> list[str]:
+    """The argument array, read back from the command's own literals."""
+    command = _command(argv)
+    head, _, tail = command.partition(" -ProviderArgs ([string[]]@(")
+    assert head and tail.endswith(")); exit $LASTEXITCODE")
+    body = tail[: -len(")); exit $LASTEXITCODE")]
+    literals = _LITERAL.findall(body)
+    assert ", ".join(literals) == body
+    return [_unquoted(literal) for literal in literals]
+
+
 # ---------------------------------------------------------------------------
 # The pin and the exact vector
 # ---------------------------------------------------------------------------
@@ -184,35 +236,40 @@ def test_the_pin_is_the_reviewed_gate_script_digest():
 ], ids=["claude", "codex"])
 def test_the_gate_vector_is_exact_and_carries_todays_worker_arguments(
         worker_class, exe, role, tmp_path, monkeypatch, script, seams):
-    """The whole vector, element by element, for each worker; `-ProviderArgs`
-    is list2cmdline of exactly the arguments the same worker builds today."""
+    """The whole vector, element by element, for each worker, and the whole
+    command it carries: `-ProviderArgs` is an array of exactly the arguments
+    the same worker builds today, one literal per argument."""
     monkeypatch.setattr(worker_class, "available", lambda self: True)
     direct = _direct_command(monkeypatch, worker_class(exe), tmp_path)
     result = _run_gate(worker_class(exe, launch=_launch(script, exe, role)), tmp_path)
     [(argv, env, cwd)] = seams.calls
-    assert argv == (
-        POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
-        "-Action", "Run", "-AuthorizedSha256", provider_gate.PINNED_RUN_ACT_SHA256,
-        "-Role", role, "-ProviderExe", exe,
-        "-ProviderArgs", subprocess.list2cmdline(direct[1:]),
-    )
+    assert argv[:-1] == (POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+                         "Bypass", "-EncodedCommand")
+    assert _command(argv) == _expected_command(script, role, exe, direct[1:])
+    assert _carried_args(argv) == list(direct[1:])
     assert direct[0] == exe and result.command == argv and cwd == SYSTEM
     assert result.success is False and result.returncode == provider_gate.GATE_RAN_RETURNCODE
 
 
 def test_build_gate_argv_spells_only_the_run_action():
-    """The vector's literals, read from the code: the nine parameter names and
-    `Run`. No other action, and no switch, is spelled where the vector is built."""
+    """The vector's own switches, read from the code, and the command's skeleton:
+    with every literal blanked, exactly one action, `Run`, and four parameters.
+    No other action, and no switch, is spelled where the vector is built; a
+    worker argument that reads like one is inside a literal."""
     tree = ast.parse(inspect.getsource(build_gate_argv).strip())
     literals = [node.value for node in ast.walk(tree)
                 if isinstance(node, ast.Constant) and isinstance(node.value, str)]
-    assert [value for value in literals if value.startswith("-") or value == "Run"] == [
-        "-NoProfile", "-ExecutionPolicy", "-File", "-Action", "Run", "-AuthorizedSha256",
-        "-Role", "-ProviderExe", "-ProviderArgs"]
-    argv = build_gate_argv(_launch(), ("-p", "x y"), system_dir=SYSTEM)
+    assert [value for value in literals if value.startswith("-")] == [
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "-EncodedCommand"]
+    argv = build_gate_argv(_launch(), ("-p", "x y", "-NoCredential", "-Action Release"),
+                           system_dir=SYSTEM)
+    skeleton = _LITERAL.sub("''", _command(argv))
+    assert skeleton == ("$ErrorActionPreference = ''; & '' -Action Run -AuthorizedSha256 '' "
+                        "-Role '' -ProviderExe '' -ProviderArgs ([string[]]@('', '', '', '')); "
+                        "exit $LASTEXITCODE")
     for absent in ("-NoCredential", "RecordStep7", "Release", "CloseNothingReleased",
-                   "-Step7Result", "-Confirmation", "-CycleId"):
-        assert absent not in argv
+                   "-Step7Result", "-Confirmation", "-CycleId", "-Diagnostic", "Diagnose"):
+        assert absent not in skeleton and absent not in argv
 
 
 # ---------------------------------------------------------------------------
@@ -284,16 +341,19 @@ def test_a_script_that_is_not_one_regular_file_is_refused_before_any_process(
     assert seams.calls == []
 
 
-def test_no_console_is_refused_before_the_script_is_read_or_anything_starts(
+def test_a_standard_input_that_is_not_a_pipe_is_refused_before_the_script_is_read(
         tmp_path, monkeypatch, script, seams):
-    monkeypatch.setattr(provider_gate, "_has_console", lambda: False)
+    """The gate reads the run's credential from its standard input, which is
+    Forge's: a console would echo it, a file would hold it, and the NUL device
+    carries none. Only a pipe is passed on."""
+    monkeypatch.setattr(provider_gate, "_input_is_pipe", lambda: False)
     read: list[str] = []
     monkeypatch.setattr(provider_gate, "_read_script", lambda path: read.append(path))
     monkeypatch.setattr(CodexWorker, "available", lambda self: True)
     result = _run_gate(CodexWorker(CODEX_EXE, launch=_launch(script, CODEX_EXE, "codex")),
                        tmp_path)
     _refused(result)
-    assert "no console input" in result.output
+    assert "standard input is not a pipe" in result.output
     assert seams.calls == [] and read == []
 
 
@@ -306,14 +366,14 @@ def test_a_host_with_no_system_directory_is_refused(tmp_path, monkeypatch, scrip
     assert seams.calls == []
 
 
-def test_the_real_defaults_report_a_system_directory_and_a_console_only_on_windows():
+def test_the_real_defaults_report_a_system_directory_and_a_pipe_only_on_windows():
     """Off Windows the defaults answer None and False, so the gate path refuses
     there before reading anything."""
     if os.name == "nt":
         assert PureWindowsPath(provider_gate._system_directory()).is_absolute()
     else:
         assert provider_gate._system_directory() is None
-        assert provider_gate._has_console() is False
+        assert provider_gate._input_is_pipe() is False
 
 
 @pytest.mark.parametrize("change, expected", [
@@ -362,64 +422,69 @@ def test_a_launch_that_is_not_a_gate_launch_and_a_mismatched_executable_are_refu
     assert seams.calls == []
 
 
-@pytest.mark.parametrize("args, refused", [
-    (("-NoCredential",), True),
-    (("-",), True),
-    (("--",), True),
-    (("\u2013NoCredential",), True),
-    (("\u2014NoCredential",), True),
-    (("\u2015NoCredential",), True),
-    (('-p"x"',), True),
-    (("-NoCredential x",), False),
-    (("-p", "x"), False),
-    (("exec",), False),
-    (("/NoCredential",), False),
-], ids=["switch", "dash", "dash-dash", "en-dash", "em-dash", "horizontal-bar",
-        "dash-quote", "quoted-switch", "two-args", "plain", "slash"])
-def test_provider_args_powershell_would_read_as_a_parameter_name_are_refused(
-        args, refused, tmp_path, monkeypatch, script, seams):
-    """Measured through a real `powershell.exe -File` (the Windows test below
-    repeats it): an UNQUOTED value that begins with a dash PowerShell reads is
-    bound as a parameter name. list2cmdline quotes a value only for a space, a
-    tab or emptiness."""
+@pytest.mark.parametrize("args", [
+    ("-NoCredential",), ("-",), ("--",), ("\u2013NoCredential",), ("\u2014NoCredential",),
+    ("\u2015NoCredential",), ('-p"x"',), ("-Action", "Release"), ("-p", "x\n"), ("x\n",),
+    ("-p", "x\u3000"), ("",), ("", "x", ""), (), ("it's", "\u2018q\u2019", "''", "'"),
+    ("$(whoami)", "`n", "%PATH%", "a;b|c&d"),
+], ids=["switch", "dash", "dash-dash", "en-dash", "em-dash", "horizontal-bar", "dash-quote",
+        "action", "trailing-newline", "lone-trailing-newline", "trailing-ideographic-space",
+        "empty", "empty-elements", "none", "single-quotes", "shell-syntax"])
+def test_arguments_a_command_line_would_misread_are_carried_not_refused(
+        args, tmp_path, monkeypatch, script, seams):
+    """Each argument is one literal of the array, so nothing in it is parsed:
+    a value that begins with a dash is never a parameter name, and a value that
+    ends in whitespace keeps it. The Windows tests below measure the round trip."""
     result = provider_gate.launch_through_gate(
         _launch(script), (CLAUDE_EXE, *args), role="builder", goal="g",
         worker="Claude Code worker")
-    if refused:
-        _refused(result)
-        assert "read as a parameter name" in result.output
-        assert seams.calls == []
-    else:
-        assert len(seams.calls) == 1 and result.returncode == provider_gate.GATE_RAN_RETURNCODE
+    assert len(seams.calls) == 1 and result.returncode == provider_gate.GATE_RAN_RETURNCODE
+    [(argv, _env, _cwd)] = seams.calls
+    assert _carried_args(argv) == list(args)
+    assert _command(argv) == _expected_command(script, "claude", CLAUDE_EXE, args)
 
 
-def test_a_nul_an_over_long_line_and_trailing_whitespace_are_refused_before_any_process(
+def test_a_nul_a_lone_surrogate_and_an_over_long_line_are_refused_before_any_process(
         tmp_path, monkeypatch, script, seams):
-    """Trailing whitespace: measured through a real `powershell.exe -File`
-    (the Windows test below repeats it), a quoted value loses its last
-    character when that is whitespace; inside the value it survives."""
+    """A NUL cannot reach a process's command line, and a lone surrogate is
+    not text: neither is carried. The length bound is Windows'."""
     _no_process(monkeypatch)
-    for last in ("\n", "\r", "\x0b", "\x0c", "\x85", "\xa0", "\u2028", "\u2029", "\u3000"):
-        for args in (("-p", "x" + last), ("x" + last,)):
-            trailing = provider_gate.launch_through_gate(
-                _launch(script), (CLAUDE_EXE, *args), role="builder", goal="g",
-                worker="Claude Code worker")
-            _refused(trailing)
-            assert "drops trailing whitespace" in trailing.output, (args, trailing.output)
-    inner = build_gate_argv(_launch(script), ("-p", "goal ends\n", "--allowedTools", "Read"),
-                            system_dir=SYSTEM)
-    assert provider_gate._argv_problem(inner) is None
-    nul = provider_gate.launch_through_gate(
-        _launch(script), (CLAUDE_EXE, "-p", "a\0b c"), role="builder", goal="g",
-        worker="Claude Code worker")
-    _refused(nul)
-    assert "holds a NUL" in nul.output
-    long = provider_gate.launch_through_gate(
-        _launch(script), (CLAUDE_EXE, "-p", "x " * 16400), role="builder", goal="g",
-        worker="Claude Code worker")
-    _refused(long)
-    assert "over Windows' 32767" in long.output
+    for args, words in ((("-p", "a\0b c"), "holds a NUL"), (("-p", "a\ud800b"), "lone surrogate"),
+                        (("-p", "x " * 6200), "over Windows' 32767")):
+        result = provider_gate.launch_through_gate(
+            _launch(script), (CLAUDE_EXE, *args), role="builder", goal="g",
+            worker="Claude Code worker")
+        _refused(result)
+        assert words in result.output, (args, result.output)
+    for field in ("gate_script", "provider_exe"):
+        fields = {"gate_script": str(script), "provider_exe": CLAUDE_EXE, "role": "claude",
+                  "execution_policy": "Bypass"}
+        fields[field] += "\udc80"
+        result = provider_gate.launch_through_gate(
+            GateLaunch(**fields), (fields["provider_exe"], "-p", "x"), role="builder", goal="g",
+            worker="Claude Code worker")
+        _refused(result)
+        assert "lone surrogate" in result.output
     assert seams.calls == []
+
+
+@pytest.mark.parametrize("text", ["x" * 8000, "\u4e2d" * 8000, "\U0001F600" * 4000,
+                                  "caf\u00e9 " * 1600], ids=["ascii", "cjk", "emoji", "mixed"])
+def test_a_goal_at_the_provider_contracts_ceiling_fits_the_command_line(text, tmp_path,
+                                                                        monkeypatch, script,
+                                                                        seams):
+    """The Provider Contract refuses a task goal over 8000 characters. Each
+    character of a literal is two bytes of the encoded command whatever it is
+    (one outside the Basic Multilingual Plane is two characters), so a goal at
+    the ceiling, wrapped in a worker's prompt, is within Windows' bound."""
+    monkeypatch.setattr(ClaudeCodeWorker, "available", lambda self: True)
+    result = ClaudeCodeWorker(CLAUDE_EXE, launch=_launch(script)).run(
+        role="builder", goal=text, workspace=tmp_path, allowed_tools=("Read", "Write"),
+        max_turns=7, timeout_seconds=30)
+    assert result.returncode == provider_gate.GATE_RAN_RETURNCODE, result.output
+    [(argv, _env, _cwd)] = seams.calls
+    assert any(text in arg for arg in _carried_args(argv))
+    assert provider_gate._command_line_units(argv) <= provider_gate.WINDOWS_COMMAND_LINE_LIMIT
 
 
 # ---------------------------------------------------------------------------
@@ -482,31 +547,33 @@ def test_powershell_is_named_by_the_system_directory_never_by_path_or_systemroot
 
 
 def test_the_public_entry_passes_the_modules_own_defaults(monkeypatch):
-    """Nothing a caller passes replaces the console check, the system
+    """Nothing a caller passes replaces the input check, the system
     directory, the script read, the runner or the environment."""
     seen: dict = {}
     monkeypatch.setattr(provider_gate, "_launch", lambda *args, **kwargs: seen.update(kwargs))
     provider_gate.launch_through_gate(_launch(), (CLAUDE_EXE,), role="r", goal="g", worker="w")
     assert seen["system_directory"] is provider_gate._system_directory
-    assert seen["has_console"] is provider_gate._has_console
+    assert seen["input_is_pipe"] is provider_gate._input_is_pipe
     assert seen["read_script"] is provider_gate._read_script
-    assert seen["runner"] is provider_gate._run_on_console
+    assert seen["runner"] is provider_gate._run_with_standard_input
     assert seen["environ"] is os.environ
     assert set(inspect.signature(provider_gate.launch_through_gate).parameters) == {
         "launch", "command", "role", "goal", "worker"}
 
 
-def test_the_gate_runs_on_the_console_with_no_capture_and_no_timeout(monkeypatch):
-    """Killing the gate mid-cycle would leave its cycle open, and its prompt
-    reads the console: so no stream is redirected and no timeout is set."""
+def test_the_gate_gets_forges_standard_input_with_no_capture_and_no_timeout(monkeypatch):
+    """Killing the gate mid-cycle would leave its cycle open, so no timeout is
+    set; its output streams are Forge's and nothing is captured; and its
+    standard input is Forge's descriptor 0, handed on unread."""
     calls: list[tuple[tuple, dict]] = []
 
     def fake_run(*args, **kwargs):
         calls.append((args, kwargs))
         return subprocess.CompletedProcess(args[0], 20)
     monkeypatch.setattr(subprocess, "run", fake_run)
-    assert provider_gate._run_on_console(("ps",), {"A": "b"}, "C:\\sys") == 20
-    assert calls == [((("ps",),), {"env": {"A": "b"}, "cwd": "C:\\sys", "check": False})]
+    assert provider_gate._run_with_standard_input(("ps",), {"A": "b"}, "C:\\sys") == 20
+    assert calls == [((("ps",),), {"env": {"A": "b"}, "cwd": "C:\\sys", "stdin": 0,
+                                   "check": False})]
 
 
 # ---------------------------------------------------------------------------
@@ -560,7 +627,7 @@ def test_a_start_failure_is_unavailable_only_when_powershell_is_not_found(
         raised, returncode, words, tmp_path, script, seams, monkeypatch):
     def cannot(argv, env, cwd):
         raise raised
-    monkeypatch.setattr(provider_gate, "_run_on_console", cannot)
+    monkeypatch.setattr(provider_gate, "_run_with_standard_input", cannot)
     result = provider_gate.launch_through_gate(
         _launch(script), (CLAUDE_EXE, "-p", "x y"), role="builder", goal="g",
         worker="Claude Code worker")
@@ -572,24 +639,24 @@ def test_a_start_failure_is_unavailable_only_when_powershell_is_not_found(
 
 
 def test_the_length_preflight_counts_utf16_code_units(tmp_path, monkeypatch, script, seams):
-    """`CreateProcessW` bounds the line at 32767 UTF-16 code units. A
-    character outside the Basic Multilingual Plane is two of them, so 16500
-    of them pass a count of characters and still exceed the bound."""
+    """`CreateProcessW` bounds the line at 32767 UTF-16 code units, and the
+    preflight counts exactly that. The encoded line is ASCII; a character
+    outside the Basic Multilingual Plane is two UTF-16 units of the command it
+    encodes, so 4000 emoji make the same line length as 8000 letters."""
     _no_process(monkeypatch)
-    emoji = "\U0001F600" * 16500
-    args = ("-p", emoji + " x")
-    argv = build_gate_argv(_launch(script), args, system_dir=SYSTEM)
-    line = subprocess.list2cmdline(argv)
-    assert len(line) + 1 <= provider_gate.WINDOWS_COMMAND_LINE_LIMIT
-    assert len(line.encode("utf-16-le")) // 2 + 1 > provider_gate.WINDOWS_COMMAND_LINE_LIMIT
+    letters = build_gate_argv(_launch(script), ("-p", "x" * 8000), system_dir=SYSTEM)
+    emoji = build_gate_argv(_launch(script), ("-p", "\U0001F600" * 4000), system_dir=SYSTEM)
+    line = subprocess.list2cmdline(emoji)
+    assert line.isascii() and len(line) == len(subprocess.list2cmdline(letters))
+    assert provider_gate._command_line_units(emoji) == len(line) + 1
+    longer = ("-p", "x" * 12500)
+    assert provider_gate._command_line_units(
+        build_gate_argv(_launch(script), longer, system_dir=SYSTEM)) > provider_gate.WINDOWS_COMMAND_LINE_LIMIT
     result = provider_gate.launch_through_gate(
-        _launch(script), (CLAUDE_EXE, *args), role="builder", goal="g",
+        _launch(script), (CLAUDE_EXE, *longer), role="builder", goal="g",
         worker="Claude Code worker")
     _refused(result)
     assert "UTF-16 code units" in result.output and seams.calls == []
-    within = build_gate_argv(_launch(script), ("-p", "\U0001F600" * 100 + " x"),
-                             system_dir=SYSTEM)
-    assert provider_gate._argv_problem(within) is None
 
 
 def test_the_script_hold_lasts_through_the_run_and_is_released_on_every_path(monkeypatch):
@@ -609,7 +676,7 @@ def test_the_script_hold_lasts_through_the_run_and_is_released_on_every_path(mon
         events.clear()
         provider_gate._launch(
             _launch(), (CLAUDE_EXE, "-p", "x y"), role="r", goal="g", worker="w",
-            system_directory=lambda: SYSTEM, has_console=lambda: True,
+            system_directory=lambda: SYSTEM, input_is_pipe=lambda: True,
             read_script=reader(data), runner=runner, environ={})
         assert events == expected
 
@@ -618,7 +685,7 @@ def test_the_script_hold_lasts_through_the_run_and_is_released_on_every_path(mon
     events.clear()
     provider_gate._launch(
         _launch(), (CLAUDE_EXE, "-p", "x y"), role="r", goal="g", worker="w",
-        system_directory=lambda: SYSTEM, has_console=lambda: True,
+        system_directory=lambda: SYSTEM, input_is_pipe=lambda: True,
         read_script=reader(b"pinned"), runner=failing, environ={})
     assert events == ["read", "released"]
 
@@ -664,11 +731,12 @@ def test_eligibility_is_the_contracts_table_in_both_modes(tmp_path, monkeypatch,
 
 
 # ---------------------------------------------------------------------------
-# Windows: the transport through a real powershell.exe -File, and the hold
+# Windows: the transport through a real powershell.exe, the input and the hold
 # ---------------------------------------------------------------------------
 
-#: A stand-in with the gate's parameter NAMES and nothing else of it. It reads
-#: no credential and starts nothing; it reports what each parameter received.
+#: A stand-in with the gate's parameter NAMES and nothing else of it. It starts
+#: nothing; it reports what each parameter received, and what its standard
+#: input carried (to its end, at most 4096 bytes), each as base64.
 STUB = """[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Action,
@@ -676,56 +744,76 @@ param(
     [string]$Role = '',
     [string]$CycleId = '',
     [string]$ProviderExe = '',
-    [string]$ProviderArgs = '',
+    [string[]]$ProviderArgs = @(),
     [switch]$NoCredential,
     [string]$Step7Result = '',
     [string]$Confirmation = ''
 )
 $ErrorActionPreference = 'Stop'
 function B64([string]$s) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s)) }
-foreach ($n in 'Action', 'AuthorizedSha256', 'Role', 'CycleId', 'ProviderExe', 'ProviderArgs', 'Step7Result', 'Confirmation') {
+foreach ($n in 'Action', 'AuthorizedSha256', 'Role', 'CycleId', 'ProviderExe', 'Step7Result', 'Confirmation') {
     [Console]::Out.WriteLine($n + '=' + (B64 (Get-Variable -Name $n -ValueOnly)))
 }
+[Console]::Out.WriteLine('ProviderArgs=' + ((@($ProviderArgs) | ForEach-Object { B64 $_ }) -join ','))
+[Console]::Out.WriteLine('ProviderArgsCount=' + [string]@($ProviderArgs).Count)
 [Console]::Out.WriteLine('NoCredential=' + [string][bool]$NoCredential)
 [Console]::Out.WriteLine('Unbound=' + [string]@($args).Count)
+$in = [Console]::OpenStandardInput(); $buf = New-Object byte[] 4096; $got = 0
+while ($got -lt 4096) { $r = $in.Read($buf, $got, 4096 - $got); if ($r -le 0) { break }; $got += $r }
+[Console]::Out.WriteLine('Input=' + [Convert]::ToBase64String($buf, 0, $got))
 exit 0
 """
 
-#: Prompts as Forge composes them, and the characters a command line mangles.
+#: Prompts as Forge composes them, the characters a command line mangles, and
+#: the shapes a command line misreads.
 TRANSPORT_CASES = {
     "claude-prompt": ("-p", "You are the builder worker in Nornyx Forge. Execute only this "
                       "bounded goal:\nbuild it\n\nRead CLAUDE.md.", "--output-format", "json",
                       "--max-turns", "30", "--allowedTools", "Read,Write"),
     "quotes": ("-p", 'say "hi" then \\"bye\\" and \\\\ end\\', "--allowedTools", 'Read,"Write"'),
+    "single-quotes": ("'", "''", "'''", "\u2018", "\u2019", "\u201a", "\u201b",
+                      "a'\u2018b\u201a\u201bc", "it's \u2018fine\u2019", "'x'"),
     "trailing-backslash": ("-p", "C:\\path\\", "x"),
     "newlines": ("-p", "a\r\nb\nc\rd"),
-    "newline-before-an-inner-quote": ("-p", "goal ends\n", "--allowedTools", "Read"),
+    "trailing-whitespace": ("-p", "goal ends\n", "x\r", "y\x0b", "z\x0c", "w\x85", "v\xa0",
+                            "u\u2028", "t\u2029", "s\u2003", "r\u3000", "q "),
+    "whitespace-only": (" ", "\t", "\n", "\u3000"),
     "leading-whitespace": ("\nexec", "x"), "leading-ideographic-space": ("\u3000exec", "x"),
     "non-ascii": ("-p", "caf\u00e9 \u2019q\u201d \u05d0 \U0001F600 \u4e2d \u00fc"),
-    "dash-inside-quoted": ("-Action", "Release", "-NoCredential"),
-    "empty-argument": ("-p", "", "x"),
-    "powershell-syntax": ("-p", "it's 'q' $env:PATH `n $(whoami) ; & | < > @x {a} [b]"),
+    "parameter-names": ("-NoCredential", "-Action", "Release", "-", "--", "\u2013x", "\u2014x",
+                        "\u2015x", '-p"x"', "-Role", "x"),
+    "empty-argument": ("-p", "", "x"), "only-empty": ("",), "none": (),
+    "powershell-syntax": ("-p", "it's 'q' $env:PATH `n $(whoami) ; & | < > @x {a} [b]", "`", "``'"),
     "cmd-syntax": ("-p", "%PATH% ^ ! # ,"),
-    "tab": ("-p", "a\tb"),
+    "controls": ("-p", "a\tb", "c\x01d\x1fe\x7f"),
     "codex-shape": ("exec", "--json", "--cd", "C:\\work space\\p", "--skip-git-repo-check",
                     "--sandbox", "workspace-write", "--color", "never", 'You are\n"x"'),
-    "long": ("-p", "word " * 5000),
+    "long": ("-p", "word " * 1600),
 }
 
 
 def _stub(tmp_path: Path) -> Path:
-    path = tmp_path / "stub gate \u00fc" / "stub-gate.ps1"
+    path = tmp_path / "stub gate \u00fc '\u2019" / "stub-gate.ps1"
     path.parent.mkdir()
     path.write_text(STUB, encoding="ascii", newline="\r\n")
     return path
 
 
-def _received(stdout: bytes) -> dict[str, str]:
-    values: dict[str, str] = {}
+def _received(stdout: bytes) -> dict:
+    values: dict = {}
     for line in stdout.decode("ascii").splitlines():
         name, _, value = line.partition("=")
-        values[name] = value if name in ("NoCredential", "Unbound") else (
-            base64.b64decode(value).decode("utf-8"))
+        if name in ("NoCredential", "Unbound", "ProviderArgsCount"):
+            values[name] = value
+        elif name == "ProviderArgs":
+            values[name] = [base64.b64decode(item).decode("utf-8")
+                            for item in value.split(",")] if value else []
+        elif name == "Input":
+            values[name] = base64.b64decode(value)
+        else:
+            values[name] = base64.b64decode(value).decode("utf-8")
+    if values.get("ProviderArgsCount") == "1" and values.get("ProviderArgs") == []:
+        values["ProviderArgs"] = [""]
     return values
 
 
@@ -735,10 +823,11 @@ def _powershell(argv: tuple[str, ...]) -> subprocess.CompletedProcess:
 
 
 @windows_only
-def test_the_vector_reaches_a_powershell_file_parameter_block_unchanged(tmp_path):
-    """TRANSPORT ONLY: each case's -ProviderArgs, and every other parameter,
-    arrive as sent through the real Windows PowerShell 5.1 at the system
-    directory's path, with no switch bound and nothing left over."""
+def test_the_vector_reaches_a_powershell_parameter_block_unchanged(tmp_path):
+    """TRANSPORT ONLY: each case's arguments arrive as the -ProviderArgs array,
+    element for element, and every other parameter as sent, through the real
+    Windows PowerShell 5.1 at the system directory's path, with no switch bound
+    and nothing left over. The stub's path holds quotes and non-ASCII."""
     stub = _stub(tmp_path)
     system = provider_gate._system_directory()
     launch = _launch(stub, "C:\\Provider Zone\\claude\\claude.exe", "claude")
@@ -751,24 +840,38 @@ def test_the_vector_reaches_a_powershell_file_parameter_block_unchanged(tmp_path
         assert got == {
             "Action": "Run", "AuthorizedSha256": REVIEWED_RUN_ACT_SHA256, "Role": "claude",
             "CycleId": "", "ProviderExe": "C:\\Provider Zone\\claude\\claude.exe",
-            "ProviderArgs": subprocess.list2cmdline(args), "Step7Result": "",
-            "Confirmation": "", "NoCredential": "False", "Unbound": "0"}, name
+            "ProviderArgs": list(args), "ProviderArgsCount": str(len(args)), "Step7Result": "",
+            "Confirmation": "", "NoCredential": "False", "Unbound": "0", "Input": b""}, name
 
 
 @windows_only
-def test_powershell_alters_each_refused_class(tmp_path):
-    """Why the two transport refusals exist, measured: built anyway, an
-    unquoted `-NoCredential` as -ProviderArgs is not delivered as the value,
-    and a quoted value ending in a newline is delivered without it."""
+def test_a_powershell_file_vector_cannot_carry_an_argument_array(tmp_path):
+    """Why the vector is an encoded command, measured: through `-File`, values
+    after -ProviderArgs are bound to the next positional parameters, and a
+    comma list arrives as one string."""
     stub = _stub(tmp_path)
     system = provider_gate._system_directory()
-    for args in (("-NoCredential",), ("-p", "x\n")):
-        argv = build_gate_argv(_launch(stub), args, system_dir=system)
-        assert argv[-1] == subprocess.list2cmdline(args)
-        assert provider_gate._argv_problem(argv) is not None, args
-        done = _powershell(argv)
-        delivered = done.returncode == 0 and _received(done.stdout)["ProviderArgs"] == argv[-1]
-        assert not delivered, f"PowerShell delivered {argv[-1]!r}; the refusal is not needed"
+    file_vector = (str(PureWindowsPath(system, "WindowsPowerShell", "v1.0", "powershell.exe")),
+                   "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(stub), "-Action", "Run",
+                   "-AuthorizedSha256", "x", "-ProviderArgs")
+    spread = _received(_powershell((*file_vector, "a", "b", "c")).stdout)
+    assert spread["ProviderArgs"] == ["a"] and (spread["Role"], spread["CycleId"]) == ("b", "c")
+    joined = _received(_powershell((*file_vector, "a,b")).stdout)
+    assert joined["ProviderArgs"] == ["a,b"]
+
+
+@windows_only
+@pytest.mark.parametrize("policy", ["AllSigned", "Restricted"])
+def test_a_script_powershell_refuses_to_run_never_reads_as_exit_zero(policy, tmp_path):
+    """The command stops on the first error and exits with the script's own
+    status, so a script PowerShell will not run -- here an unsigned one under
+    a policy that refuses it -- exits 1, which is none of the gate's codes."""
+    stub = _stub(tmp_path)
+    argv = build_gate_argv(_launch(stub, policy=policy), ("-p", "x"),
+                           system_dir=provider_gate._system_directory())
+    done = _powershell(argv)
+    assert done.returncode == 1 and "ProviderArgs=" not in done.stdout.decode("ascii", "replace")
+    assert done.returncode not in provider_gate.GATE_EXIT_MEANINGS
 
 
 @windows_only
@@ -789,7 +892,7 @@ def test_the_held_script_refuses_writers_while_powershell_still_reads_it(tmp_pat
         argv = build_gate_argv(_launch(stub), ("-p", "held"),
                                system_dir=provider_gate._system_directory())
         done = _powershell(argv)
-        assert done.returncode == 0 and _received(done.stdout)["ProviderArgs"] == '-p held'
+        assert done.returncode == 0 and _received(done.stdout)["ProviderArgs"] == ["-p", "held"]
     finally:
         release()
     with stub.open("ab") as handle:
@@ -799,20 +902,20 @@ def test_the_held_script_refuses_writers_while_powershell_still_reads_it(tmp_pat
 @windows_only
 def test_the_whole_gate_path_runs_the_stub_through_each_worker(tmp_path, monkeypatch):
     """The real system directory, the real held read and the real vector,
-    through both workers; only the console check and the runner's streams are
-    replaced, because a CI job has no console to give the gate."""
+    through both workers; only the input check and the runner's streams are
+    replaced, because the test process's own input is not the gate's."""
     stub = _stub(tmp_path)
     monkeypatch.setattr(provider_gate, "PINNED_RUN_ACT_SHA256",
                         hashlib.sha256(stub.read_bytes()).hexdigest())
-    monkeypatch.setattr(provider_gate, "_has_console", lambda: True)
-    received: list[dict[str, str]] = []
+    monkeypatch.setattr(provider_gate, "_input_is_pipe", lambda: True)
+    received: list[dict] = []
 
     def capture(argv, env, cwd):
         done = subprocess.run(argv, env=env, cwd=cwd, capture_output=True,  # noqa: S603
                               timeout=120, check=False, stdin=subprocess.DEVNULL)
         received.append(_received(done.stdout))
         return done.returncode
-    monkeypatch.setattr(provider_gate, "_run_on_console", capture)
+    monkeypatch.setattr(provider_gate, "_run_with_standard_input", capture)
     for worker_class, exe, role in ((ClaudeCodeWorker, CLAUDE_EXE, "claude"),
                                     (CodexWorker, CODEX_EXE, "codex")):
         monkeypatch.setattr(worker_class, "available", lambda self: True)
@@ -820,21 +923,57 @@ def test_the_whole_gate_path_runs_the_stub_through_each_worker(tmp_path, monkeyp
         result = _run_gate(worker_class(exe, launch=_launch(stub, exe, role)), tmp_path)
         assert result.returncode == provider_gate.GATE_RAN_RETURNCODE and not result.success
         assert "The gate exited 0:" in result.output
-        assert received[-1]["ProviderArgs"] == subprocess.list2cmdline(direct[1:])
+        assert received[-1]["ProviderArgs"] == list(direct[1:])
         assert received[-1]["Role"] == role and received[-1]["NoCredential"] == "False"
 
 
+_CHILD = """import sys
+sys.path.insert(0, sys.argv[1])
+from nornyx_forge import provider_gate
+print("pipe", provider_gate._input_is_pipe(), flush=True)
+if len(sys.argv) > 2:
+    argv = provider_gate.build_gate_argv(
+        provider_gate.GateLaunch(sys.argv[2], "C:\\\\p\\\\x.exe", "claude", "Bypass"), ("-p", "x"),
+        system_dir=provider_gate._system_directory())
+    sys.exit(provider_gate._run_with_standard_input(argv, None, provider_gate._system_directory()))
+"""
+
+
+def _child(stdin, *extra: str, data: bytes | None = None) -> subprocess.CompletedProcess:
+    """A Python process running `_CHILD`; with `data`, its input is a pipe
+    carrying those bytes, closed after them."""
+    feed = {"input": data} if data is not None else {"stdin": stdin}
+    return subprocess.run([sys.executable, "-c", _CHILD, str(ROOT / "src"), *extra],  # noqa: S603
+                          capture_output=True, timeout=120, check=False, **feed)
+
+
 @windows_only
-def test_the_console_check_refuses_a_nul_device_and_a_pipe():
-    """`GetConsoleMode` on the standard input handle, not `isatty()`: the NUL
-    device and a pipe are both refused."""
-    code = ("import sys; sys.path.insert(0, sys.argv[1]); "
-            "from nornyx_forge.provider_gate import _has_console; print(_has_console())")
-    for stdin in (subprocess.DEVNULL, subprocess.PIPE):
-        done = subprocess.run([sys.executable, "-c", code, str(ROOT / "src")],  # noqa: S603
-                              stdin=stdin, capture_output=True, text=True, timeout=120,
-                              check=False)
-        assert done.returncode == 0 and done.stdout.strip() == "False", done.stderr
+def test_the_input_check_accepts_only_a_pipe(tmp_path):
+    """`GetFileType` on the standard input handle: a pipe passes; the NUL
+    device and a file are refused. (A console is a character device, as the
+    NUL device is; a CI job has none to offer.)"""
+    assert _child(None, data=b"").stdout.decode().split() == ["pipe", "True"]
+    assert _child(subprocess.DEVNULL).stdout.decode().split() == ["pipe", "False"]
+    held = tmp_path / "input.txt"
+    held.write_bytes(b"line\n")
+    with held.open("rb") as handle:
+        assert _child(handle).stdout.decode().split() == ["pipe", "False"]
+
+
+@windows_only
+def test_the_gate_reads_forges_standard_input_and_forge_reads_none_of_it(tmp_path):
+    """A process given a pipe starts the stub through the module's own runner:
+    the stub reads every byte written to that pipe, in order, so Forge read
+    none of it first; and nothing is captured, so the stub's lines reach the
+    process's own output."""
+    stub = _stub(tmp_path)
+    line = b"a-run-credential-line \xe2\x80\x99 with bytes\r\n"
+    done = _child(None, str(stub), data=line)
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    out = done.stdout.split(b"\n", 1)
+    assert out[0].strip() == b"pipe True"
+    got = _received(out[1])
+    assert got["Input"] == line and got["ProviderArgs"] == ["-p", "x"]
 
 
 @windows_only

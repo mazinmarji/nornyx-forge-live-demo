@@ -7917,6 +7917,12 @@ verifier's subject and never its verifier.
 
 ## A-052 A worker may start its provider through the hash-pinned run-act gate, opt-in; the default start is unchanged, and the gate path is refused before any process when anything about it is wrong
 
+**Changed by A-068.** The vector, the console rule and the pin below are A-052's as
+first written. A-068 replaces them: the arguments are one array in an encoded
+command, the gate is given Forge's standard input only when it is a pipe, and
+the pin is the gate that takes both. The two transport refusals below no longer
+exist, because neither shape is altered now.
+
 **What changed.** `claude_worker.ClaudeCodeWorker` and
 `codex_worker.CodexWorker` take an optional `launch` (default `None`). With
 `None` nothing in either worker changes: the same vector, `_provider_env()`,
@@ -9336,3 +9342,123 @@ depend on another.
 
 **Serves.** One governed Codex run as one call with honest states, rather
 than steps a caller orders by hand.
+
+## A-068 The gate launch carries the worker's arguments as one array and hands the gate Forge's own standard input, unread and only when it is a pipe; the pin moves to the gate that takes both
+
+**The gap.** A-052's vector passed the worker's arguments to the gate as ONE
+string, `list2cmdline` of them, through `powershell.exe -File`, and refused
+to start unless Forge had a console, because that gate prompted for the run's
+credential on the console. The gate this change pins takes neither. It hands
+the provider an argument VECTOR, so `-ProviderArgs` is a string array. It
+reads the run's credential from its own standard input, one line, and refuses
+a console there, because a console echoes what is typed into a stream read.
+A-052's path could not drive it.
+
+**Measured first.** On Windows PowerShell 5.1, on a Windows 11 host, through
+a stub with the gate's parameter names:
+
+1. **`-File` cannot carry an array.** Values after `-ProviderArgs` bind to
+   the next positional parameters (`-ProviderArgs a b c` gave `a`, with
+   `-Role b` and `-CycleId c`), and a comma list arrives as one string.
+2. **An encoded command can.** `-EncodedCommand` with each value a
+   single-quoted literal delivered every case exactly: values that begin with
+   a dash (`-NoCredential` among them), values that end in whitespace, empty
+   elements, an empty array, every PowerShell single quote (U+0027, U+2018,
+   U+2019, U+201A, U+201B) alone, doubled, tripled and mixed, newlines, C0
+   controls and non-ASCII. A-052's two transport refusals existed only
+   because of the single string; neither shape is altered now.
+3. **Standard input arrives byte for byte.** With `-File` and with
+   `-EncodedCommand -NonInteractive`, the script read exactly the bytes
+   written to its input, a leading byte-order mark and CRLF included:
+   PowerShell consumed none of them first.
+4. **Exit codes pass through.** The script's 0, 10, 20 and 7 came back
+   unchanged. A script PowerShell will not run, refused by its execution
+   policy or absent, exits 1 under `$ErrorActionPreference = 'Stop'`.
+
+**The rule now.** `provider_gate.build_gate_argv` starts
+
+    <system directory>\WindowsPowerShell\v1.0\powershell.exe -NoProfile
+      -NonInteractive -ExecutionPolicy <policy> -EncodedCommand <base64>
+
+whose command, `provider_gate.build_gate_command`, is
+
+    $ErrorActionPreference = 'Stop'; & '<gate script>' -Action Run
+      -AuthorizedSha256 '<pin>' -Role '<role>' -ProviderExe '<executable>'
+      -ProviderArgs ([string[]]@('<argument>', ...)); exit $LASTEXITCODE
+
+Every value is a single-quoted literal with its single quotes doubled
+(`powershell_literal`), so nothing in a value is parsed. A script PowerShell
+refuses to run exits 1, none of the gate's codes, and never reads as exit 0.
+
+The gate process gets Forge's standard input: descriptor 0, handed on unread
+(`_run_with_standard_input`, `stdin=0`). Forge holds no credential and reads
+none. It refuses before any process unless that input is a pipe
+(`_input_is_pipe`, `GetFileType` on the standard input handle): a console
+would echo the credential, a file would hold it at rest, and the NUL device
+carries none. Only a pipe is passed on; what it carries is the caller's.
+
+`PINNED_RUN_ACT_SHA256` moves from `8830b243…7441e1` to
+`2b788b7d7bf0d2a9b36175d128c077f4bcf526d99501888a31ce5dfc130034b3`, the gate
+that takes both. The manifest issue in `gate_handoff` compares a run's cited
+gate digest with this constant, so a manifest citing the earlier gate is
+refused. No run through the earlier gate exists for it to refuse.
+
+**What is refused, each before any process.** Everything A-052 refused,
+except its two transport classes, which are now carried. A standard input
+that is not a pipe replaces "no console". Two refusals are added: a lone
+surrogate in any value, which is not text and cannot be encoded, and, as
+before, a NUL in an argument, which no process's command line holds.
+
+**The length bound.** The command line is the encoded command, so the bound
+is Windows' 32767 UTF-16 code units of THAT line. Each character of a literal
+is one UTF-16 unit of the command (two outside the Basic Multilingual
+Plane), which encoding makes 8/3 characters of the line. A worker's prompt
+around a goal at the Provider Contract's ceiling of 8000 characters comes to
+about 22,300 units whether the goal is ASCII, CJK or emoji, which fits. A
+value made of single quotes counts each one twice. A-052's vector carried
+about 2.7 times as much; nothing Forge builds today reaches the new bound,
+and the preflight refuses what does.
+
+**Tests.** `tests/test_provider_gate.py`, 61 -> 73:
+- the exact vector and the whole command for each worker, read back from the
+  command's own literals;
+- the skeleton with every literal blanked: exactly one action, `Run`, and no
+  other parameter, whatever the arguments say;
+- sixteen argument shapes a command line misreads, each carried unchanged;
+- a NUL, a lone surrogate and an over-long line refused;
+- a goal at the contract's ceiling fitting in four scripts;
+- a standard input that is not a pipe refused before the script is read;
+- the runner passing descriptor 0 with no capture and no timeout.
+
+On Windows, and run without a skip by the windows-runtime job:
+- every transport case through a real `powershell.exe -EncodedCommand`,
+  with a stub path holding quotes and non-ASCII;
+- `-File` shown misbinding an array;
+- a script refused under two execution policies exiting 1;
+- the input check passing a pipe and refusing the NUL device and a file;
+- a process given a pipe starting the stub through the module's own runner,
+  the stub reading every byte written, so Forge read none.
+
+Each guard was broken once by hand (thirteen breaks: the quote doubling,
+the four other quote characters, `Stop`, the exit status,
+`-NonInteractive`, the pipe check passing anything, the pipe check passing
+a console, the check skipped, descriptor 0 not passed, a NUL, a surrogate,
+the length bound, the old pin), and each break failed a test.
+
+**Assumed.** That the caller connects Forge's standard input to a pipe
+carrying exactly the run's credential line, and closes it. Forge cannot see
+what the pipe carries without reading it, and it does not read it; a pipe
+that carries nothing reaches the gate, which refuses an empty line after its
+cycle is open. A console cannot be offered to a CI job, so "a console is
+refused" rests on `GetFileType` reporting a console input as a character
+device, as it reports the NUL device the tests do refuse.
+
+**Bounds stated here.** Nothing here runs the gate, logs a provider on,
+holds a credential or establishes how the caller supplies one. The
+Windows-only tests measure transport through a stub, not the gate. Every gate
+exit is still a failed worker run (A-052). Nothing in Forge passes a `launch`
+yet.
+
+**Serves.** A-052, whose opt-in path this keeps able to start the gate it
+pins; and the rule that a credential never appears in an argument, an
+environment variable or a file.
