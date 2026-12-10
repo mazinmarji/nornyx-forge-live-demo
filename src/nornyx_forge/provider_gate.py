@@ -10,14 +10,51 @@ always builds and hands it here, and this module starts Windows PowerShell 5.1
 on a gate script instead, with exactly this vector:
 
     <system directory>\\WindowsPowerShell\\v1.0\\powershell.exe
-        -NoProfile -ExecutionPolicy <policy> -File <gate script>
-        -Action Run -AuthorizedSha256 <PINNED_RUN_ACT_SHA256>
-        -Role <role> -ProviderExe <provider executable>
-        -ProviderArgs <subprocess.list2cmdline(the worker's arguments)>
+        -NoProfile -NonInteractive -ExecutionPolicy <policy>
+        -Command <the command below, as one argument>
 
-`-ProviderArgs` is ONE argument: the worker's arguments after the executable,
-joined by the same rule `subprocess` uses to build a Windows command line,
-because the gate hands that string on as the provider's command line.
+and that command:
+
+    $ErrorActionPreference = 'Stop';
+    & '<gate script>' -Action Run -AuthorizedSha256 '<PINNED_RUN_ACT_SHA256>'
+        -Role '<role>' -ProviderExe '<provider executable>'
+        -ProviderArgs ([string[]]@('<argument 1>', '<argument 2>', ...));
+    exit $LASTEXITCODE
+
+`-ProviderArgs` is an ARRAY, one element per argument the worker built after
+the executable, because the gate hands the provider an argument vector, not a
+command line. Every value is a PowerShell single-quoted literal: inside one,
+the only special characters are PowerShell's single quotes (U+0027, U+2018,
+U+2019, U+201A, U+201B), each of which is doubled, so nothing in a value is
+ever parsed -- a value beginning with a dash is not a parameter name, and one
+ending in whitespace keeps it. An array cannot be passed through `-File`:
+measured on Windows PowerShell 5.1, values after `-ProviderArgs` bind to the
+next positional parameters, and a comma list arrives as one string. Hence a
+command.
+
+The command is ONE argument, quoted by the Windows command-line convention
+(`subprocess.list2cmdline`, which is what `CreateProcess` receives), and
+powershell.exe reverses that quoting: measured on Windows PowerShell 5.1 for
+every case in this module's tests, double quotes, backslashes before them,
+smart double quotes and backslashes at a value's end included. It is not
+`-EncodedCommand`. That carries the same command as base64 of its UTF-16LE
+bytes, 8/3 characters of the line per UTF-16 unit, so a goal the Provider
+Contract accepts -- 8000 characters, each of which may be two units -- would
+not fit Windows' bound.
+
+The command stops at its first error and exits with the script's own status,
+so a script PowerShell will not run (its execution policy refuses it, or it
+is not there) exits 1, which is none of the gate's codes, rather than 0.
+
+THE CREDENTIAL'S CHANNEL. The gate reads the run's credential from its own
+standard input, one line, and refuses a console there. This module holds no
+credential and reads none: it hands the gate its OWN standard input,
+descriptor 0, unread, and refuses before any process unless that input is a
+pipe. A console would echo what is typed into a stream read, a file would hold
+the credential at rest, and the NUL device carries nothing; `GetFileType`
+reports a console and the NUL device as character devices and a file as a
+disk file, so only a pipe passes. What the pipe carries is the caller's. The
+gate's output streams are this process's, and nothing is captured.
 
 WHAT IS REFUSED, AND WHEN. Every refusal below is decided before any process
 exists, and each is reported as a `WorkerResult` in the Provider Contract's
@@ -32,27 +69,15 @@ exists, and each is reported as a `WorkerResult` in the Provider Contract's
     double quote;
   * a worker whose executable is not the gate's provider executable, so the
     recorded command and the process the gate starts name one file;
-  * an argument vector holding a NUL, or a command line longer than Windows
-    accepts (32767 UTF-16 code units, terminator included);
-  * a `-ProviderArgs` value PowerShell would read as a PARAMETER NAME. Measured
-    through a real `powershell.exe -File`: list2cmdline leaves a value with no
-    space or tab unquoted, and an unquoted value that begins with `-` (or with
-    U+2013, U+2014 or U+2015, which PowerShell also reads as a dash) is bound
-    as a parameter, not as the value -- `-NoCredential` among them. No worker
-    builds such a vector today, since every one carries a prompt with spaces;
-    the class is refused rather than assumed absent;
-  * a `-ProviderArgs` value that ends in whitespace. Measured the same way,
-    and first by the windows-runtime CI job: a value ending in LF, CR, VT, FF,
-    U+0085, U+00A0, U+2028, U+2029, U+2003 or U+3000 arrived WITHOUT that
-    last character when the value was quoted on the command line, which it
-    is whenever it holds a space. The same characters inside the value, and
-    before an inner closing quote, arrived intact. The value ends in
-    whitespace only when the worker's LAST argument does and holds no space,
-    which no worker builds today; the class is refused rather than carried
-    altered;
-  * no console. The gate reads its credential prompt from the console, so a
-    process with no console input -- a pipe, a file, the NUL device, a service
-    -- is refused rather than started to fail at the prompt;
+  * an argument holding a NUL, which no process's command line can hold, or
+    any value holding a lone surrogate, which is not text;
+  * a command line longer than Windows accepts (32767 UTF-16 code units,
+    terminator included). A character of a value costs at most two units of
+    the line: one outside the Basic Multilingual Plane is two, a single quote
+    is doubled, and a double quote, with any backslashes before it, is
+    escaped by the command-line convention. So a goal at the Provider
+    Contract's ceiling of 8000 characters fits whatever it holds;
+  * a standard input that is not a pipe (above);
   * a gate script whose bytes do not have the SHA-256 `PINNED_RUN_ACT_SHA256`,
     or that cannot be read as one regular file.
 
@@ -67,25 +92,24 @@ as a regular file; nothing is started there, because there is no system
 directory.
 
 WHAT THE GATE PROCESS GETS. Only `-Action Run`: nothing here can spell
-another action, a `-NoCredential`, a step or a confirmation. No credential:
-Forge holds none for this path, the gate prompts for it, and the environment
-is CONSTRUCTED, not filtered -- `SystemRoot`, `windir`, `ComSpec` and `PATH`
-derived from the system directory, plus the fixed names in
-`GATE_ENVIRONMENT_INHERITED` copied when present. No `FORGE_*` variable, no
-provider key and no provider home variable can pass, because none is named.
-The streams are the console's: nothing is captured, so the person at the
-console sees the gate's lines and answers its prompt. There is NO timeout:
-the worker's `timeout_seconds` does not apply on this path, because killing
-the gate mid-cycle would leave its cycle open. PowerShell is started by its
-absolute path under the system directory the operating system reports
+another action, a `-NoCredential`, a step or a confirmation, since every value
+from outside is inside a literal. The environment is CONSTRUCTED, not filtered
+-- `SystemRoot`, `windir`, `ComSpec` and `PATH` derived from the system
+directory, plus the fixed names in `GATE_ENVIRONMENT_INHERITED` copied when
+present. No `FORGE_*` variable, no provider key and no provider home variable
+can pass, because none is named. There is NO timeout: the worker's
+`timeout_seconds` does not apply on this path, because killing the gate
+mid-cycle would leave its cycle open. PowerShell is started by its absolute
+path under the system directory the operating system reports
 (`GetSystemDirectoryW`), never through PATH and never from `SystemRoot`.
 
 WHAT IS NOT CLAIMED. Nothing here establishes how the gate logs the provider
 on, that the provider is separated from Forge, or that any provider is
 eligible: eligibility is decided by the Provider Contract's own table, which
 this module neither reads nor changes. Passing this module's checks means only
-that the gate script's bytes are the pinned bytes and the vector is the
-documented one.
+that the gate script's bytes are the pinned bytes, the vector is the
+documented one, and the gate's standard input is a pipe this module did not
+read.
 
 WHAT THIS PATH CANNOT DO YET. The gate gives the provider its own fresh run
 directory, not Forge's workspace, and releases what the provider produced only
@@ -105,8 +129,7 @@ reports the file not found (`FileNotFoundError`, Windows error 2 or 3);
 every other start failure -- an over-long command line (Windows error 206)
 among them -- is Forge's refusal before start (`REFUSED_BEFORE_START_RETURNCODE`)
 with the operating system's words. The length preflight counts the command
-line in UTF-16 code units, as `CreateProcessW` does, so a character outside
-the Basic Multilingual Plane counts twice.
+line in UTF-16 code units, as `CreateProcessW` does.
 """
 
 from __future__ import annotations
@@ -137,7 +160,7 @@ class LaunchVia(str, Enum):
 #: The SHA-256 of the only gate script this path will start, lower-case hex.
 #: Not configurable: a caller names WHERE the script is, never which bytes are
 #: acceptable. The same value is passed to the gate as `-AuthorizedSha256`.
-PINNED_RUN_ACT_SHA256 = "8830b243ff911a5c1aaaa026cb30a259d8bfc070ae6e6753a2096f8b1c7441e1"
+PINNED_RUN_ACT_SHA256 = "2b788b7d7bf0d2a9b36175d128c077f4bcf526d99501888a31ce5dfc130034b3"
 
 #: The gate's exit codes and what each means. Every one of them is reported
 #: with `success=False`: see the module docstring.
@@ -188,8 +211,13 @@ GATE_ENVIRONMENT_INHERITED = (
 #: workers' WINDOWS_COMMAND_LINE_LIMIT (a test holds them equal).
 WINDOWS_COMMAND_LINE_LIMIT = 32767
 
-#: The characters PowerShell reads as the dash that opens a parameter name.
-POWERSHELL_DASHES = ("-", "\u2013", "\u2014", "\u2015")
+#: The characters PowerShell reads as a single quote. Inside a single-quoted
+#: string each one ends the string, and each one doubled is itself once; no
+#: other character is special there.
+POWERSHELL_SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b"
+
+#: The Windows file type of a pipe (`GetFileType`): an anonymous or named pipe.
+_FILE_TYPE_PIPE = 3
 
 _ROLE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 
@@ -209,19 +237,37 @@ class GateLaunch:
         return LaunchVia.D3G_GATE
 
 
+def powershell_literal(text: str) -> str:
+    """`text` as a PowerShell single-quoted string: every single-quote
+    character doubled, nothing else changed. Nothing inside it is parsed."""
+    return "'" + "".join(c + c if c in POWERSHELL_SINGLE_QUOTES else c for c in text) + "'"
+
+
+def build_gate_command(launch: GateLaunch, worker_args: Sequence[str]) -> str:
+    """The PowerShell command the vector carries. Every value is one literal;
+    the worker's arguments are the elements of one `[string[]]`."""
+    elements = ", ".join(powershell_literal(arg) for arg in worker_args)
+    return (
+        "$ErrorActionPreference = 'Stop'; "
+        f"& {powershell_literal(launch.gate_script)} -Action Run"
+        f" -AuthorizedSha256 {powershell_literal(PINNED_RUN_ACT_SHA256)}"
+        f" -Role {powershell_literal(launch.role)}"
+        f" -ProviderExe {powershell_literal(launch.provider_exe)}"
+        f" -ProviderArgs ([string[]]@({elements})); exit $LASTEXITCODE"
+    )
+
+
 def build_gate_argv(launch: GateLaunch, worker_args: Sequence[str], *,
                     system_dir: str) -> tuple[str, ...]:
-    """The exact vector this module starts. Builds; refuses nothing."""
+    """The exact vector this module starts. Builds; refuses nothing. Every
+    value must already be text (`_arguments_problem`), or encoding raises."""
+    command = build_gate_command(launch, worker_args)
     return (
         str(PureWindowsPath(system_dir, "WindowsPowerShell", "v1.0", "powershell.exe")),
         "-NoProfile",
+        "-NonInteractive",
         "-ExecutionPolicy", launch.execution_policy,
-        "-File", launch.gate_script,
-        "-Action", "Run",
-        "-AuthorizedSha256", PINNED_RUN_ACT_SHA256,
-        "-Role", launch.role,
-        "-ProviderExe", launch.provider_exe,
-        "-ProviderArgs", subprocess.list2cmdline(list(worker_args)),
+        "-Command", command,
     )
 
 
@@ -245,15 +291,15 @@ def launch_through_gate(launch: Any, command: Sequence[str], *, role: str, goal:
 
     `command` is the worker's whole vector, executable first. The defaults
     are resolved here, at call time, so nothing a caller passes can replace
-    the console check, the system directory, the script read or the runner."""
+    the input check, the system directory, the script read or the runner."""
     return _launch(launch, command, role=role, goal=goal, worker=worker,
-                   system_directory=_system_directory, has_console=_has_console,
-                   read_script=_read_script, runner=_run_on_console,
+                   system_directory=_system_directory, input_is_pipe=_input_is_pipe,
+                   read_script=_read_script, runner=_run_with_standard_input,
                    environ=os.environ)
 
 
 def _launch(launch: Any, command: Sequence[str], *, role: str, goal: str, worker: str,
-            system_directory: Callable[[], str | None], has_console: Callable[[], bool],
+            system_directory: Callable[[], str | None], input_is_pipe: Callable[[], bool],
             read_script: Callable[[str], tuple[bytes, Callable[[], None]]],
             runner: Callable[[tuple[str, ...], dict[str, str], str], int],
             environ: Mapping[str, str]) -> WorkerResult:
@@ -268,16 +314,17 @@ def _launch(launch: Any, command: Sequence[str], *, role: str, goal: str, worker
     system_dir = system_directory()
     if not system_dir:
         return refuse("this host reports no Windows system directory; the gate runs only on Windows")
-    problem = _field_problem(launch, command)
+    problem = _field_problem(launch, command) or _arguments_problem(launch, command)
     if problem:
         return refuse(problem)
     argv = build_gate_argv(launch, command[1:], system_dir=system_dir)
     problem = _argv_problem(argv)
     if problem:
         return refuse(problem, argv)
-    if not has_console():
-        return refuse("this process has no console input, and the gate reads its "
-                      "credential prompt from the console", argv)
+    if not input_is_pipe():
+        return refuse("this process's standard input is not a pipe, and the gate reads the "
+                      "run's credential from it: a console would echo it, a file would hold "
+                      "it, and the NUL device carries none", argv)
     try:
         data, release = read_script(launch.gate_script)
     except OSError as exc:
@@ -361,18 +408,21 @@ def _field_problem(launch: GateLaunch, command: Sequence[str]) -> str | None:
     return None
 
 
-def _argv_problem(argv: tuple[str, ...]) -> str | None:
-    if any(not isinstance(item, str) or "\0" in item for item in argv):
+def _arguments_problem(launch: GateLaunch, command: Sequence[str]) -> str | None:
+    """What the command line cannot carry: a NUL, which no process's
+    command line holds, and a lone surrogate, which is not text."""
+    if any("\0" in item for item in command[1:]):
         return "an argument holds a NUL"
-    provider_args = argv[-1]
-    quoted = provider_args == "" or " " in provider_args or "\t" in provider_args
-    if not quoted and provider_args.startswith(POWERSHELL_DASHES):
-        return (f"-ProviderArgs {provider_args!r} would reach PowerShell unquoted and "
-                "be read as a parameter name, not as the provider's arguments")
-    if provider_args[-1:].isspace():
-        return (f"-ProviderArgs ends in {provider_args[-1]!r}, and PowerShell drops "
-                "trailing whitespace from the value, so the provider would not "
-                "receive the arguments as built")
+    for item in (launch.gate_script, launch.provider_exe, *command[1:]):
+        try:
+            item.encode("utf-8")
+        except UnicodeEncodeError:
+            return (f"{item[:40]!r}... holds a lone surrogate, which is not text and "
+                    "cannot be carried")
+    return None
+
+
+def _argv_problem(argv: tuple[str, ...]) -> str | None:
     length = _command_line_units(argv)
     if length > WINDOWS_COMMAND_LINE_LIMIT:
         return (f"the command line is {length} UTF-16 code units with its terminator, "
@@ -394,11 +444,11 @@ def _system_directory() -> str | None:
     return buffer.value
 
 
-def _has_console() -> bool:
-    """Whether this process's standard input is a console the gate can read.
-    `GetConsoleMode` answers only for a console input handle: a pipe, a file
-    and the NUL device -- which `isatty()` reports as a terminal on Windows --
-    all fail it. False off Windows."""
+def _input_is_pipe() -> bool:
+    """Whether this process's standard input is a pipe, the one channel the
+    gate takes its credential from. `GetFileType` answers from the handle: a
+    console and the NUL device are character devices and a file is a disk
+    file, so none of them passes. False off Windows."""
     if os.name != "nt":
         return False
     import ctypes  # noqa: PLC0415 - Windows only
@@ -407,13 +457,12 @@ def _has_console() -> bool:
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.GetStdHandle.restype = wintypes.HANDLE
     kernel32.GetStdHandle.argtypes = (wintypes.DWORD,)
-    kernel32.GetConsoleMode.restype = wintypes.BOOL
-    kernel32.GetConsoleMode.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.GetFileType.restype = wintypes.DWORD
+    kernel32.GetFileType.argtypes = (wintypes.HANDLE,)
     handle = kernel32.GetStdHandle(wintypes.DWORD(-10 & 0xFFFFFFFF))  # STD_INPUT_HANDLE
     if not handle or handle == wintypes.HANDLE(-1).value:
         return False
-    mode = wintypes.DWORD()
-    return bool(kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+    return kernel32.GetFileType(handle) == _FILE_TYPE_PIPE
 
 
 #: The most a gate script may be; larger is not the pinned file.
@@ -484,7 +533,8 @@ def _read_script_windows(path: str) -> tuple[bytes, Callable[[], None]]:
     return data, lambda: os.close(descriptor)
 
 
-def _run_on_console(argv: tuple[str, ...], env: dict[str, str], cwd: str) -> int:
-    """Start the gate on this process's console and wait for it, with no
-    capture and no timeout, and return its exit code."""
-    return subprocess.run(argv, env=env, cwd=cwd, check=False).returncode  # noqa: S603
+def _run_with_standard_input(argv: tuple[str, ...], env: dict[str, str], cwd: str) -> int:
+    """Start the gate with this process's standard input -- descriptor 0,
+    handed on unread -- and its output streams, wait for it with no capture
+    and no timeout, and return its exit code."""
+    return subprocess.run(argv, env=env, cwd=cwd, stdin=0, check=False).returncode  # noqa: S603
