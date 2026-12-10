@@ -474,6 +474,210 @@ def test_packages_are_kept_only_when_each_matches_the_lock_and_into_an_empty_fol
     assert not (tmp_path / "debs2" / "b_1_all.deb").exists()
 
 
+
+# The build packages may come from a cache of earlier verified fetches. A cached
+# file is taken only when its size and SHA-256 are the locked ones, exactly as a
+# fetched one; anything else in the cache is never used, and the package is
+# fetched instead. What is fetched is written back, so the next run needs no
+# network for it.
+
+CACHED_ONE, CACHED_TWO = b"first package", b"second package"
+CACHE_LOCK = {"packages": [
+    {"url": "https://snapshot/x/a_1_amd64.deb", "size": len(CACHED_ONE),
+     "sha256": hashlib.sha256(CACHED_ONE).hexdigest()},
+    {"url": "https://snapshot/x/b_1_all.deb", "size": len(CACHED_TWO),
+     "sha256": hashlib.sha256(CACHED_TWO).hexdigest()}]}
+CACHE_SERVED = {"https://snapshot/x/a_1_amd64.deb": CACHED_ONE,
+                "https://snapshot/x/b_1_all.deb": CACHED_TWO}
+
+
+def _no_network(url, timeout):
+    raise AssertionError(f"{url} was fetched although the cache held its pinned bytes")
+
+
+def _counting_opener(mapping: dict, calls: list):
+    inner = _opener(mapping)
+
+    def opener(url, timeout):
+        calls.append(url)
+        return inner(url, timeout)
+    return opener
+
+
+def test_packages_the_cache_holds_as_locked_are_taken_from_it_without_the_network(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "a_1_amd64.deb").write_bytes(CACHED_ONE)
+    (cache / "b_1_all.deb").write_bytes(CACHED_TWO)
+    names = tc.fetch_debs(CACHE_LOCK, tmp_path / "debs", opener=_no_network, cache=cache)
+    assert names == ["a_1_amd64.deb", "b_1_all.deb"]
+    assert (tmp_path / "debs" / "a_1_amd64.deb").read_bytes() == CACHED_ONE
+    assert (tmp_path / "debs" / "b_1_all.deb").read_bytes() == CACHED_TWO
+    assert sorted(p.name for p in (tmp_path / "debs").iterdir()) == names
+
+
+def test_an_empty_or_absent_cache_is_filled_with_what_was_fetched(tmp_path):
+    for cache in (tmp_path / "absent", tmp_path / "empty"):
+        if cache.name == "empty":
+            cache.mkdir()
+        calls: list = []
+        dest = tmp_path / f"debs-{cache.name}"
+        tc.fetch_debs(CACHE_LOCK, dest, opener=_counting_opener(CACHE_SERVED, calls), cache=cache)
+        assert calls == list(CACHE_SERVED)
+        assert (cache / "a_1_amd64.deb").read_bytes() == CACHED_ONE
+        assert (cache / "b_1_all.deb").read_bytes() == CACHED_TWO
+        assert not [p for p in cache.iterdir() if p.name.endswith(".partial")]
+        tc.fetch_debs(CACHE_LOCK, tmp_path / f"again-{cache.name}", opener=_no_network,
+                      cache=cache)
+
+
+def test_only_the_packages_the_cache_lacks_are_fetched(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "b_1_all.deb").write_bytes(CACHED_TWO)
+    calls: list = []
+    tc.fetch_debs(CACHE_LOCK, tmp_path / "debs", opener=_counting_opener(CACHE_SERVED, calls),
+                  cache=cache)
+    assert calls == ["https://snapshot/x/a_1_amd64.deb"]
+    assert (tmp_path / "debs" / "a_1_amd64.deb").read_bytes() == CACHED_ONE
+
+
+@pytest.mark.parametrize("cached", ["short", "long", "other bytes", "empty"])
+def test_a_cached_file_that_is_not_the_locked_bytes_is_never_used_and_is_replaced(
+        tmp_path, capsys, cached):
+    held = {"short": CACHED_ONE[:-1], "long": CACHED_ONE + b"x",
+            "other bytes": b"X" + CACHED_ONE[1:], "empty": b""}[cached]
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "a_1_amd64.deb").write_bytes(held)
+    (cache / "b_1_all.deb").write_bytes(CACHED_TWO)
+    calls: list = []
+    tc.fetch_debs(CACHE_LOCK, tmp_path / "debs", opener=_counting_opener(CACHE_SERVED, calls),
+                  cache=cache)
+    assert calls == ["https://snapshot/x/a_1_amd64.deb"], "the cached file was not trusted"
+    assert (tmp_path / "debs" / "a_1_amd64.deb").read_bytes() == CACHED_ONE
+    assert (cache / "a_1_amd64.deb").read_bytes() == CACHED_ONE, "the cache now holds the pin"
+    err = capsys.readouterr().err
+    assert "a_1_amd64.deb" in err and "not used" in err
+
+
+def test_a_cached_entry_that_is_not_a_regular_file_is_never_read(tmp_path, capsys):
+    cache = tmp_path / "cache"
+    (cache / "a_1_amd64.deb").mkdir(parents=True)
+    (cache / "b_1_all.deb").write_bytes(CACHED_TWO)
+    calls: list = []
+    tc.fetch_debs(CACHE_LOCK, tmp_path / "debs", opener=_counting_opener(CACHE_SERVED, calls),
+                  cache=cache)
+    assert calls == ["https://snapshot/x/a_1_amd64.deb"]
+    assert (tmp_path / "debs" / "a_1_amd64.deb").read_bytes() == CACHED_ONE
+    assert (cache / "a_1_amd64.deb").is_dir(), "what is not a file is left alone"
+    assert not list(cache.glob("*.partial")), "a write that failed leaves no partial file"
+    err = capsys.readouterr().err
+    assert "not a regular file" in err and "not used" in err
+
+
+def test_a_cache_that_cannot_be_written_never_refuses_a_verified_fetch(tmp_path, capsys):
+    cache = tmp_path / "cache"
+    cache.write_bytes(b"a file where the cache folder should be")
+    names = tc.fetch_debs(CACHE_LOCK, tmp_path / "debs", opener=_opener(CACHE_SERVED),
+                          cache=cache)
+    assert names == ["a_1_amd64.deb", "b_1_all.deb"]
+    assert (tmp_path / "debs" / "b_1_all.deb").read_bytes() == CACHED_TWO
+    assert "not kept in the cache" in capsys.readouterr().err
+
+
+def test_a_cached_file_that_fails_while_fetching_is_reported_and_the_fetch_refused(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "a_1_amd64.deb").write_bytes(b"X" + CACHED_ONE[1:])
+    served = dict(CACHE_SERVED, **{"https://snapshot/x/a_1_amd64.deb": b"Y" + CACHED_ONE[1:]})
+    with pytest.raises(tc.ToolchainError, match="no location gave the pinned bytes"):
+        tc.fetch_debs(CACHE_LOCK, tmp_path / "debs", opener=_opener(served), cache=cache)
+    assert not (tmp_path / "debs" / "a_1_amd64.deb").exists()
+    assert (cache / "a_1_amd64.deb").read_bytes() == b"X" + CACHED_ONE[1:], \
+        "nothing unverified was written to the cache"
+
+
+def test_files_in_the_cache_that_the_lock_does_not_name_are_never_used(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "a_1_amd64.deb").write_bytes(CACHED_ONE)
+    (cache / "b_1_all.deb").write_bytes(CACHED_TWO)
+    (cache / "evil_1_all.deb").write_bytes(b"not locked")
+    tc.fetch_debs(CACHE_LOCK, tmp_path / "debs", opener=_no_network, cache=cache)
+    assert sorted(p.name for p in (tmp_path / "debs").iterdir()) == [
+        "a_1_amd64.deb", "b_1_all.deb"]
+
+
+def test_at_most_one_byte_beyond_the_locked_size_is_read_from_the_cache(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "a_1_amd64.deb").write_bytes(CACHED_ONE * 1000)
+    (cache / "b_1_all.deb").write_bytes(CACHED_TWO)
+    asked: list = []
+    real_open = open
+
+    def spying_open(path, mode="r", *args, **kwargs):
+        handle = real_open(path, mode, *args, **kwargs)
+        if "b" in mode and "r" in mode and Path(path).parent == cache:
+            real_read = handle.read
+
+            def read(amount=-1):
+                asked.append((Path(path).name, amount))
+                return real_read(amount)
+            handle.read = read
+        return handle
+
+    monkeypatch.setattr(tc, "open", spying_open, raising=False)
+    tc.fetch_debs(CACHE_LOCK, tmp_path / "debs", opener=_opener(CACHE_SERVED), cache=cache)
+    reads = [amount for name, amount in asked if name == "a_1_amd64.deb"]
+    assert reads and all(0 < amount <= len(CACHED_ONE) + 1 for amount in reads), asked
+
+
+def test_the_cache_is_announced_with_how_many_packages_it_gave(tmp_path, capsys):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "b_1_all.deb").write_bytes(CACHED_TWO)
+    tc.fetch_debs(CACHE_LOCK, tmp_path / "debs", opener=_opener(CACHE_SERVED), cache=cache)
+    assert "cache: 1 of 2 packages taken from" in capsys.readouterr().out
+
+
+def test_without_a_cache_nothing_is_read_or_written_beside_the_destination(tmp_path):
+    names = tc.fetch_debs(CACHE_LOCK, tmp_path / "debs", opener=_opener(CACHE_SERVED))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["debs"]
+    assert sorted(p.name for p in (tmp_path / "debs").iterdir()) == names
+
+
+def test_the_fetch_step_hands_the_cache_to_the_package_fetch(tmp_path, monkeypatch):
+    given = {}
+
+    def fake_fetch(urls, *, size, sha256, md5, dest, **kwargs):
+        _tar(dest, GOOD_ENTRIES)
+        return urls[0]
+
+    def fake_debs(lock, dest, **kwargs):
+        given.update(kwargs)
+        dest.mkdir()
+        return []
+
+    monkeypatch.setattr(tc, "fetch_verified", fake_fetch)
+    monkeypatch.setattr(tc, "fetch_debs", fake_debs)
+    tc.fetch_inputs(PINS, LOCK, tmp_path / "work", cache=tmp_path / "cache")
+    assert given == {"cache": tmp_path / "cache"}
+
+
+@pytest.mark.parametrize("extra, expected", [([], None), (["--cache", "C"], "C")])
+def test_the_fetch_command_passes_its_cache_folder_on(monkeypatch, extra, expected):
+    given = {}
+
+    def fake_inputs(pins, lock, work, **kwargs):
+        given.update(work=work, **kwargs)
+
+    monkeypatch.setattr(tc, "fetch_inputs", fake_inputs)
+    assert tc.main(["fetch", "--work", "W", *extra]) == 0
+    assert given == {"work": Path("W"), "cache": None if expected is None else Path(expected)}
+
+
 # ---------------------------------------------------------------------------
 # The inputs: unpacking
 # ---------------------------------------------------------------------------
@@ -1508,17 +1712,50 @@ def test_no_toolchain_job_is_optional_privileged_or_unpinned(job):
     assert len(checkouts) == 1 and checkouts[0]["with"]["persist-credentials"] is False
 
 
-def test_the_toolchain_jobs_use_no_cache_no_secret_and_no_privileged_trigger():
+#: The one cache the toolchain jobs touch: the verified build packages, keyed by
+#: the lock that pins them, so another lock never reads this one's entry.
+PACKAGE_CACHE = {
+    "path": "${{ runner.temp }}/nsis-debs-cache",
+    "key": "nsis-build-debs-${{ hashFiles('scripts/windows_installer/nsis-build-debs.json') }}",
+}
+
+
+def test_the_toolchain_jobs_use_no_secret_no_privileged_trigger_and_only_the_package_cache():
     text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "pull_request_target" not in text and "workflow_run" not in text
     assert set(WORKFLOW[True]) == {"push", "pull_request", "workflow_dispatch"}, \
         "the triggers a fork pull request can start are these"
     assert WORKFLOW["permissions"] == {"contents": "read"}
     for job in (*JOBS, CORROBORATION):
-        body = json.dumps(WORKFLOW["jobs"][job])
+        steps = WORKFLOW["jobs"][job]["steps"]
+        caches = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache")]
+        expected = 1 if job == "nsis-toolchain" else 0
+        assert len(caches) == expected, f"{len(caches)} cache steps in {job}"
+        body = json.dumps({**WORKFLOW["jobs"][job],
+                           "steps": [s for s in steps if s not in caches]})
         for banned in ("actions/cache", "secrets.", "GITHUB_TOKEN", "apt-get update", "apt update",
                        "pull_request_target"):
             assert banned not in body, f"{banned} in {job}"
+
+
+def test_the_package_cache_is_one_pinned_step_keyed_by_the_lock_and_read_through_the_fetch():
+    """The cache holds only the build packages, under a key that changes with the
+    lock, with no fallback key that could restore another lock's entry. It is
+    restored before the fetch and handed to it, which takes a cached file only
+    when it is the locked bytes; the action saves the folder only when the job
+    succeeds and the key was missed."""
+    steps = _steps("nsis-toolchain")
+    caches = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("actions/cache")]
+    assert len(caches) == 1
+    step = steps[caches[0]]
+    assert re.fullmatch(r"actions/cache@[0-9a-f]{40}", step["uses"]), step["uses"]
+    assert step["with"] == PACKAGE_CACHE, "no restore-keys, no other path, no other key"
+    fetch = [i for i, s in enumerate(steps)
+             if s.get("name") == "Fetch and verify the source and the build packages"]
+    assert len(fetch) == 1 and caches[0] < fetch[0], "restored before the fetch reads it"
+    assert steps[fetch[0]]["run"] == (
+        'python scripts/windows_installer/build_nsis_toolchain.py fetch '
+        '--work "$RUNNER_TEMP/nsis-work" --cache "$RUNNER_TEMP/nsis-debs-cache"')
     assert "apt-get update" not in "\n".join(
         line for line in SCRIPT.read_text(encoding="utf-8").splitlines()
         if not line.lstrip().startswith("#"))

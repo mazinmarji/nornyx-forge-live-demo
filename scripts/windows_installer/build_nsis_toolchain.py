@@ -400,18 +400,80 @@ def safe_extract(archive: Path, dest: Path, *, root: str, epoch: int) -> int:
     return files
 
 
-def fetch_debs(lock: dict, dest: Path, *, opener: Callable = urllib.request.urlopen) -> list[str]:
+def _keep(dest: Path, data: bytes) -> None:
+    """Write through a partial file, so `dest` holds all of `data` or nothing new."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    partial = dest.with_name(dest.name + ".partial")
+    try:
+        partial.write_bytes(data)
+        os.replace(partial, dest)
+    except OSError:
+        partial.unlink(missing_ok=True)
+        raise
+
+
+def _cached_bytes(path: Path, size: int, sha256: str) -> bytes | None:
+    """A cached package's bytes when they are exactly the locked ones, and None
+    for anything else, with the reason on standard error. Only a regular file is
+    opened, and at most one byte past the locked size is read from it: the same
+    checks a fetched package passes, so a cache can save a download but never
+    supply a byte the lock does not."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        print(f"cache: {path.name} cannot be read ({error}); not used", file=sys.stderr)
+        return None
+    if not stat.S_ISREG(mode):
+        print(f"cache: {path.name} is not a regular file; not used", file=sys.stderr)
+        return None
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(size + 1)
+    except OSError as error:
+        print(f"cache: {path.name} cannot be read ({error}); not used", file=sys.stderr)
+        return None
+    problem = _byte_problem(data, size, sha256, None)
+    if problem:
+        print(f"cache: {path.name} {problem}; not used", file=sys.stderr)
+        return None
+    return data
+
+
+def fetch_debs(lock: dict, dest: Path, *, opener: Callable = urllib.request.urlopen,
+               cache: Path | None = None) -> list[str]:
     """Every locked package, kept only if its size and SHA-256 are the locked
     ones. `dest` must be empty, so nothing the lock does not name is ever
-    installed. Returns the file names."""
+    installed. Returns the file names.
+
+    With a `cache` folder, a package is taken from it when the cached file is
+    the locked bytes (`_cached_bytes`), and fetched otherwise; what is fetched
+    is then written into the cache for the next run. Only the lock's file
+    names are read from the cache, so nothing else in it is ever used. A cache
+    that cannot be written is reported and never refuses a verified fetch."""
     if dest.exists() and any(dest.iterdir()):
         raise ToolchainError(f"{dest} is not empty")
-    names = []
+    names, from_cache = [], 0
     for package in lock["packages"]:
         name = package["url"].rsplit("/", 1)[-1]
-        fetch_verified([package["url"]], size=package["size"], sha256=package["sha256"],
-                       md5=None, dest=dest / name, opener=opener)
+        cached = None if cache is None else _cached_bytes(
+            cache / name, package["size"], package["sha256"])
+        if cached is not None:
+            _keep(dest / name, cached)
+            from_cache += 1
+        else:
+            fetch_verified([package["url"]], size=package["size"], sha256=package["sha256"],
+                           md5=None, dest=dest / name, opener=opener)
+            if cache is not None:
+                try:
+                    _keep(cache / name, (dest / name).read_bytes())
+                except OSError as error:
+                    print(f"cache: {name} not kept in the cache ({error})", file=sys.stderr)
         names.append(name)
+    if cache is not None:
+        print(f"cache: {from_cache} of {len(names)} packages taken from {cache}, "
+              "each checked as locked")
     return names
 
 
@@ -449,8 +511,9 @@ def docker_argv(pins: dict, *, debs: Path, src: Path, out: Path, expected: Path,
             *build["scons_args"]]
 
 
-def fetch_inputs(pins: dict, lock: dict, work: Path) -> None:
-    """Everything the build reads, fetched and verified into `work`."""
+def fetch_inputs(pins: dict, lock: dict, work: Path, *, cache: Path | None = None) -> None:
+    """Everything the build reads, fetched and verified into `work`; the build
+    packages through `cache` when one is given (`fetch_debs`)."""
     source = pins["source"]
     work.mkdir(parents=True, exist_ok=True)
     archive = work / "source.tar.bz2"
@@ -460,7 +523,7 @@ def fetch_inputs(pins: dict, lock: dict, work: Path) -> None:
     count = safe_extract(archive, work / "src", root=source["root"],
                          epoch=pins["build"]["source_date_epoch"])
     print(f"source: {count} files unpacked")
-    names = fetch_debs(lock, work / "debs")
+    names = fetch_debs(lock, work / "debs", cache=cache)
     print(f"packages: {len(names)} fetched; sizes and SHA-256 as locked")
     (work / "expected-packages.txt").write_text(
         "\n".join(expected_packages(lock)) + "\n", encoding="utf-8", newline="")
@@ -885,6 +948,8 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("check", help="validate the pin file and the package lock")
     fetch = commands.add_parser("fetch", help="fetch and verify the source and the packages")
     fetch.add_argument("--work", type=Path, required=True)
+    fetch.add_argument("--cache", type=Path, default=None,
+                       help="a folder of earlier verified packages, read and refilled")
     built = commands.add_parser("build", help="run the container build over fetched inputs")
     built.add_argument("--work", type=Path, required=True)
     built.add_argument("--out", type=Path, required=True)
@@ -914,7 +979,7 @@ def main(argv: list[str] | None = None) -> int:
         if arguments.command == "check":
             print(f"pins complete; {len(lock['packages'])} packages locked")
         elif arguments.command == "fetch":
-            fetch_inputs(pins, lock, arguments.work)
+            fetch_inputs(pins, lock, arguments.work, cache=arguments.cache)
         elif arguments.command == "build":
             build(pins, arguments.work, arguments.out)
         elif arguments.command == "describe":

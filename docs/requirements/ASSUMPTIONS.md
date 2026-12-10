@@ -6035,6 +6035,12 @@ requirement is implemented.
 
 ## A-042 The installer compiler is built from pinned source, and its source pin is a trust-on-first-use ceiling
 
+**Changed by A-070.** As first written, the toolchain jobs read no cache,
+and the table below says so. A-070 gives the `nsis-toolchain` job one: the
+build packages of earlier runs of the same lock, each taken only when its
+size and SHA-256 are the locked ones, so the lock binds a cached package as
+it binds a downloaded one. The row is kept as first written.
+
 **Assumption.** The installer compiler is NSIS 3.13, built by
 `scripts/windows_installer/build_nsis_toolchain.py` from the upstream source
 archive, inside the Ubuntu 24.04 image pinned by digest, with no network, over
@@ -9540,3 +9546,93 @@ a byte the pins would refuse.
 
 **Serves.** The `nsis-toolchain` jobs, whose refusals should name a wrong
 input rather than a passing server error.
+
+## A-070 The installer toolchain jobs read one cache, the build packages of earlier runs of the same lock, and take a cached package only when it is the locked bytes
+
+**The gap.** Every run of the two `nsis-toolchain` legs fetched all 66 build
+packages, 146 MiB, from the one location each has, the Ubuntu snapshot archive.
+While that archive answered 5xx to a third or more of requests, both legs
+failed even with A-069's retries: one leg recovered fourteen packages and
+stopped on the fifteenth after four attempts, the other recovered nine. The
+packages a run needs are fixed by the lock, so every run after the first was
+downloading bytes the previous run had already proved.
+
+**The rule now.** The `nsis-toolchain` job restores one cache before the
+fetch, `actions/cache` pinned by commit, at `${{ runner.temp }}/nsis-debs-cache`
+under the key `nsis-build-debs-` plus the hash of `nsis-build-debs.json`, with
+no fallback key: another lock never restores this one's entry. The fetch is
+given the folder (`build_nsis_toolchain.py fetch --cache`), and
+`fetch_debs`:
+
+- takes a package from the cache only when the cached entry is a regular file
+  whose size and SHA-256 are the locked ones, reading at most one byte past the
+  locked size (`_cached_bytes`): the checks a fetched package passes;
+- fetches anything else, the cached entry announced on standard error as not
+  used, with the reason;
+- writes each fetched, verified package into the cache, through a partial file,
+  replacing any cached entry that was not the locked bytes;
+- reads only the lock's file names from the cache, so nothing else there can
+  reach the build's package folder;
+- reports a cache it cannot write, and never refuses a verified fetch for it;
+- prints how many packages came from the cache.
+
+The action saves the folder at the end of the job only when the job succeeded
+and the key was missed. The source archive is not cached: it has fallback
+locations and has not failed.
+
+**What this changes in A-042.** A-042's table of where attacker-controlled
+input enters said "a cache: never; none is read or written", and the workflow
+comment said the jobs "read no cache". Both now say what is read. A cache entry
+is bound exactly as the snapshot archive's answer is: by the lock's size and
+SHA-256 for each package, checked before anything is kept. A poisoned or
+corrupt entry can make the job fetch again, never use other bytes. GitHub keeps
+a pull request's cache entries to that pull request, so one, from a fork
+included, cannot write an entry `main` or another pull request reads.
+
+The two legs were already built from one set of pins; restoring one cache entry
+does not change what they compare, because both legs check every byte against
+the same lock. What it does change: on a cache hit neither leg downloads, so
+the archive is no longer exercised on every commit, and a lock whose packages
+the archive stopped serving keeps building from its entry for as long as the
+entry is used at least once a week (GitHub drops an entry unused for seven
+days, and the oldest entries when a repository's caches pass their limit).
+A new lock always fetches.
+
+**Tests.** `tests/test_nsis_toolchain.py`, 223 -> 241:
+- packages the cache holds as locked taken from it with no network call;
+- an absent or empty cache filled with what was fetched, then enough alone;
+- only the packages the cache lacks fetched;
+- a cached file that is short, long, other bytes or empty never used, fetched
+  instead and replaced in the cache;
+- a cached entry that is not a regular file never read, and a write that fails
+  leaving no partial file;
+- a cache that cannot be written never refusing a verified fetch;
+- a failed fetch after a bad cached file leaving the cache as it was;
+- a file the lock does not name never reaching the build;
+- at most one byte past the locked size read from a cached file;
+- the count of packages from the cache announced;
+- no cache read or written when none is given;
+- the folder handed from the command line to the fetch and on to the packages;
+- the workflow: one `actions/cache` step, pinned by commit, in the
+  `nsis-toolchain` job only, with exactly that path and key and no fallback
+  key, before the fetch that is given it; no other toolchain job uses one.
+
+Each guard was broken once by hand (fourteen breaks: a cached file trusted
+without its hash, without its size, a cached entry read whatever its kind, the
+whole cached file read, the cache not refilled, a write failure refusing the
+fetch, a failed write leaving its partial file, the cache folder not passed by
+the command or by the fetch, the count dropped, the not-used announcement
+dropped, and in the workflow a key without the lock's hash, a fallback key,
+and a fetch not given the cache), and each break failed a test.
+
+**Assumed.** That GitHub's cache scoping holds: an entry written by one pull
+request's run is restored only by that pull request and by nothing on `main`.
+Nothing here depends on it for integrity, since every cached byte is checked
+against the lock; it bounds only who can make a run fetch again.
+
+**Bounds stated here.** The cache saves downloads; it adds no input. The first
+run of a lock, and every run after an entry expires, still needs the archive,
+with A-069's retries.
+
+**Serves.** A-042, whose pins it keeps binding every package; A-069, whose
+retries now cover only the runs that have no cache.
