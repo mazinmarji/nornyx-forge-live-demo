@@ -683,7 +683,10 @@ jobs:
   # upstream cryptographic release signature is available to Forge (A-042). The
   # build runs inside the Ubuntu image pinned by digest, with no network, over
   # the packages pinned by size and SHA-256 in nsis-build-debs.json; these jobs
-  # never refresh package lists, read no cache and have no secret. Each matrix
+  # never refresh package lists and have no secret. The one cache they read is
+  # the build packages of earlier runs, keyed by the lock's hash: the fetch
+  # takes a cached file only when its size and SHA-256 are the locked ones,
+  # exactly as a downloaded one, and fetches anything else (A-070). Each matrix
   # leg is a separate runner building from the same pins, and
   # nsis-toolchain-verify compares them byte for byte and against the pinned
   # outputs: it fails, printing what it measured, on any difference. Equal bytes from two runners on one image and one package set show
@@ -707,8 +710,13 @@ jobs:
           python-version: "3.13"
       - name: Check the pins
         run: python scripts/windows_installer/build_nsis_toolchain.py check
+      - name: Restore the build packages of an earlier run of this lock
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/nsis-debs-cache
+          key: nsis-build-debs-${{ hashFiles('scripts/windows_installer/nsis-build-debs.json') }}
       - name: Fetch and verify the source and the build packages
-        run: python scripts/windows_installer/build_nsis_toolchain.py fetch --work "$RUNNER_TEMP/nsis-work"
+        run: python scripts/windows_installer/build_nsis_toolchain.py fetch --work "$RUNNER_TEMP/nsis-work" --cache "$RUNNER_TEMP/nsis-debs-cache"
       - name: Pull the pinned image
         run: docker pull "$(python -c "import json; print(json.load(open('scripts/windows_installer/nsis-toolchain.json', encoding='utf-8'))['container']['image'])")"
       - name: Build NSIS in the container, with no network

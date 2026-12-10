@@ -2,6 +2,14 @@
 
 ## Unreleased — hardening from adversarial review
 
+- The installer toolchain jobs cache the build packages (A-070). The
+  `nsis-toolchain` job restores the packages of an earlier run of the same
+  lock, keyed by the lock's hash with no fallback key, and
+  `build_nsis_toolchain.py fetch --cache` takes a cached package only when it
+  is a regular file whose size and SHA-256 are the locked ones; anything else
+  is fetched and written back. The 66 packages no longer have to come from the
+  snapshot archive on every run, and the lock binds a cached package exactly
+  as it binds a downloaded one.
 - The installer toolchain's fetch asks a location again when it fails in a
   way that may pass (A-069): a server error or rate limit (429, 500, 502,
   503, 504), or a refused, reset, cut-off or timed-out connection. Up to
