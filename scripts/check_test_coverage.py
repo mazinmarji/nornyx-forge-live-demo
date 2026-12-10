@@ -684,8 +684,9 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # runs inside the container over stand-in tools, the comparison of two
     # builds, the source against the upstream Git tree, the smoke installer, the
     # structure of the four new CI jobs, and the wording of the documents.
-    # 195 collected at introduction, floor at band(195) = 176.
-    "tests/test_nsis_toolchain.py": 177,
+    # 195 collected at introduction, floor at band(195) = 176; 223 once the
+    # fetch asks a location again on a passing failure (A-069), band(223) = 201.
+    "tests/test_nsis_toolchain.py": 201,
     # The tool that wrote the package lock: Debian's version order, the
     # relationship grammar, the dependency closure and the signed chain from the
     # release file to a package's hash. 48 collected at introduction, floor at
@@ -3217,14 +3218,23 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # windows-runtime job runs the module and refuses a skip, and its floor
 # moves 1015 -> 1041: its sixteen modules now carry 1047.
 #
+# THE INSTALLER TOOLCHAIN'S FETCH ASKS AGAIN ON A PASSING FAILURE (A-069),
+# measured from a fresh collection of this tree:
+# tests/test_nsis_toolchain.py grows 196 -> 223, floor band(196) = 177 ->
+# band(223) = 201. 8182 collect across 167 modules; the module-floor sum
+# rises by 24 to 7446 and the aggregate follows to 7454, keeping the same 8
+# above it; band(n) 7340 -> 7364, the room below what collects 725 -> 728,
+# and the slack the bands grant 733 -> 736. NO SKIP IS ADDED, and the
+# windows-runtime job does not run the module, so its floor is unchanged.
+#
 # (rows below):
 #
-#     collected across tests/     8155   (167 modules)
-#     sum of the module floors    7422
-#     band(8155) = ceil(0.9*n)    7340
-#     MINIMUM_COLLECTED           7430
+#     collected across tests/     8182   (167 modules)
+#     sum of the module floors    7446
+#     band(8182) = ceil(0.9*n)    7364
+#     MINIMUM_COLLECTED           7454
 #     above the module sum          8
-#     below what collects         725
+#     below what collects         728
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3446,7 +3456,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 733 in total, and the aggregate refuses
+# per-module bands already grant 736 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3715,7 +3725,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7430
+MINIMUM_COLLECTED = 7454
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the

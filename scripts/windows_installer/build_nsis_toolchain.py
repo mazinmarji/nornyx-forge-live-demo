@@ -51,12 +51,14 @@ import os
 import posixpath
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -88,6 +90,15 @@ COMPILER = "Bin/makensis"
 BUILD_CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETGID", "SETUID", "SETPCAP")
 #: One location gets this long, in all, to give the pinned bytes.
 FETCH_BUDGET_SECONDS = 600
+#: How many times one location is asked before it is passed over, when it fails in
+#: a way the next request may not: a server error or rate limit (`_TRANSIENT_HTTP`),
+#: or a refused, reset, cut-off or timed-out connection. A location that answers
+#: with other bytes, or refuses in a way that lasts (a 4xx, a certificate it
+#: cannot verify), is not asked again.
+FETCH_ATTEMPTS = 4
+#: The waits, in seconds, before the second, third and fourth attempts.
+FETCH_RETRY_DELAYS = (5, 15, 45)
+_TRANSIENT_HTTP = frozenset({429, 500, 502, 503, 504})
 _MAX_MEMBERS = 20_000
 _MAX_UNPACKED = 1 << 30
 
@@ -257,32 +268,61 @@ def _byte_problem(data: bytes, size: int, sha256: str, md5: str | None) -> str |
     return None
 
 
+def _transient(error: BaseException) -> bool:
+    """Whether the next request to the same location may succeed where this one
+    failed: a server error or rate limit, or a connection refused, reset, cut off
+    or timed out. Not a 4xx, not a certificate that cannot be verified, and not
+    any other error (a spent time budget among them), which is taken to last."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in _TRANSIENT_HTTP
+    if isinstance(error, urllib.error.URLError):
+        return not isinstance(error.reason, ssl.SSLCertVerificationError)
+    return isinstance(error, (ConnectionError, TimeoutError, http.client.IncompleteRead,
+                              http.client.BadStatusLine))
+
+
 def fetch_verified(urls: list[str], *, size: int, sha256: str, md5: str | None, dest: Path,
                    opener: Callable = urllib.request.urlopen, timeout: int = 120,
-                   budget: float = FETCH_BUDGET_SECONDS) -> str:
+                   budget: float = FETCH_BUDGET_SECONDS,
+                   sleep: Callable[[float], object] | None = None) -> str:
     """Fetch from the first location that gives the pinned bytes, and keep them
     only then: size, SHA-256 and (when given) MD5. At most one byte beyond the
-    pinned size is read, within a time budget. A location that cannot be read, or
-    that answers with other bytes (an error page from a redirector, say), is passed
-    over for the next; if none gives the pinned bytes the fetch is refused with
-    what each one gave. Returns the URL used."""
+    pinned size is read, within a time budget for the location in all. A location
+    whose failure may pass (`_transient`) is asked again, up to `FETCH_ATTEMPTS`
+    times with the `FETCH_RETRY_DELAYS` waits between, while its budget covers the
+    wait; each retry is announced on standard error. A location that cannot be
+    read in any other way, or that answers with other bytes (an error page from a
+    redirector, say), is passed over at once for the next. If none gives the
+    pinned bytes the fetch is refused with what each one gave. Every byte kept is
+    checked the same way whichever attempt gave it. Returns the URL used."""
+    pause = time.sleep if sleep is None else sleep
     failures = []
     for url in urls:
-        try:
-            with opener(url, timeout=timeout) as response:
-                data = _read_bounded(response, size + 1, time.monotonic() + budget)
-        except (OSError, http.client.HTTPException) as error:
-            failures.append(f"{url}: {error}")
-            continue
-        problem = _byte_problem(data, size, sha256, md5)
-        if problem:
-            failures.append(f"{url} {problem}")
-            continue
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        partial = dest.with_name(dest.name + ".partial")
-        partial.write_bytes(data)
-        os.replace(partial, dest)
-        return url
+        deadline = time.monotonic() + budget
+        for attempt in range(1, FETCH_ATTEMPTS + 1):
+            try:
+                with opener(url, timeout=timeout) as response:
+                    data = _read_bounded(response, size + 1, deadline)
+            except (OSError, http.client.HTTPException) as error:
+                if attempt < FETCH_ATTEMPTS and _transient(error):
+                    wait = FETCH_RETRY_DELAYS[attempt - 1]
+                    if time.monotonic() + wait <= deadline:
+                        print(f"fetch: {url}: {error}; asking again in {wait} s "
+                              f"(attempt {attempt + 1} of {FETCH_ATTEMPTS})", file=sys.stderr)
+                        pause(wait)
+                        continue
+                tried = f" (after {attempt} attempts)" if attempt > 1 else ""
+                failures.append(f"{url}: {error}{tried}")
+                break
+            problem = _byte_problem(data, size, sha256, md5)
+            if problem:
+                failures.append(f"{url} {problem}")
+                break
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            partial = dest.with_name(dest.name + ".partial")
+            partial.write_bytes(data)
+            os.replace(partial, dest)
+            return url
     raise ToolchainError("no location gave the pinned bytes: " + "; ".join(failures))
 
 
