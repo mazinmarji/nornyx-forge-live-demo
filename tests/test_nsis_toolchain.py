@@ -29,13 +29,16 @@ import copy
 import hashlib
 import http.client
 import io
+import itertools
 import json
 import os
 import re
+import ssl
 import stat
 import subprocess
 import sys
 import tarfile
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -279,6 +282,177 @@ def test_a_transfer_that_outlasts_its_time_budget_is_abandoned(tmp_path, monkeyp
     with pytest.raises(tc.ToolchainError, match="time budget"):
         tc.fetch_verified(["https://slow/x"], dest=tmp_path / "f", budget=10,
                           opener=_opener({"https://slow/x": DATA}), **GOOD)
+
+
+# A location that fails in a way the next request may not (a server error, a rate
+# limit, a refused, reset or timed-out connection) is asked again, a bounded number
+# of times, before it is passed over. A wrong answer is never asked again, and the
+# bytes kept are checked exactly as before.
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://a/x", code, http.client.responses.get(code, "x"),
+                                  None, None)
+
+
+class _ResetWhileReading(_Response):
+    def read(self, amount: int = -1) -> bytes:
+        raise ConnectionResetError("reset by peer")
+
+
+def _sequence_opener(answers: dict, calls: list):
+    """Each location answers from its own list, one item per request."""
+    def opener(url, timeout):
+        calls.append(url)
+        item = answers[url].pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item if isinstance(item, _Response) else _Response(item)
+    return opener
+
+
+TRANSIENT_FAILURES = {
+    "http-429": lambda: _http_error(429),
+    "http-500": lambda: _http_error(500),
+    "http-502": lambda: _http_error(502),
+    "http-503": lambda: _http_error(503),
+    "http-504": lambda: _http_error(504),
+    "refused": lambda: urllib.error.URLError(ConnectionRefusedError("refused")),
+    "reset": lambda: ConnectionResetError("reset by peer"),
+    "timeout": lambda: TimeoutError("timed out"),
+    "incomplete": lambda: http.client.IncompleteRead(b"x", 10),
+    "disconnected": lambda: http.client.RemoteDisconnected("closed"),
+    "reset-while-reading": lambda: _ResetWhileReading(DATA),
+}
+
+LASTING_FAILURES = {
+    "http-400": lambda: _http_error(400),
+    "http-403": lambda: _http_error(403),
+    "http-404": lambda: _http_error(404),
+    "http-410": lambda: _http_error(410),
+    "certificate": lambda: urllib.error.URLError(
+        ssl.SSLCertVerificationError("certificate verify failed")),
+    "other-oserror": lambda: OSError("unreachable"),
+    "other-bytes": lambda: b"<html>error page</html>",
+}
+
+
+@pytest.mark.parametrize("kind", sorted(TRANSIENT_FAILURES))
+def test_a_transient_failure_is_asked_again_and_the_pinned_bytes_are_kept(tmp_path, kind):
+    calls, waits = [], []
+    answers = {"https://a/x": [TRANSIENT_FAILURES[kind](), TRANSIENT_FAILURES[kind](), DATA]}
+    dest = tmp_path / "f"
+    url = tc.fetch_verified(["https://a/x"], dest=dest, opener=_sequence_opener(answers, calls),
+                            sleep=waits.append, **GOOD)
+    assert url == "https://a/x" and dest.read_bytes() == DATA
+    assert calls == ["https://a/x"] * 3
+    assert waits == list(tc.FETCH_RETRY_DELAYS[:2]), "it waits the pinned delays, in order"
+
+
+@pytest.mark.parametrize("kind", sorted(LASTING_FAILURES))
+def test_a_lasting_failure_or_a_wrong_answer_is_never_asked_again(tmp_path, kind):
+    calls, waits = [], []
+    answers = {"https://a/x": [LASTING_FAILURES[kind](), DATA],
+               "https://b/x": [DATA]}
+    url = tc.fetch_verified(["https://a/x", "https://b/x"], dest=tmp_path / "f",
+                            opener=_sequence_opener(answers, calls), sleep=waits.append, **GOOD)
+    assert url == "https://b/x", "the location was passed over at once"
+    assert calls == ["https://a/x", "https://b/x"] and waits == []
+
+
+def test_a_wrong_answer_after_a_transient_failure_ends_the_asking(tmp_path):
+    calls, waits = [], []
+    answers = {"https://a/x": [_http_error(503), b"x" + DATA[1:], DATA]}
+    with pytest.raises(tc.ToolchainError, match="SHA-256"):
+        tc.fetch_verified(["https://a/x"], dest=tmp_path / "f",
+                          opener=_sequence_opener(answers, calls), sleep=waits.append, **GOOD)
+    assert calls == ["https://a/x"] * 2 and waits == [tc.FETCH_RETRY_DELAYS[0]]
+    assert not (tmp_path / "f").exists()
+
+
+def test_a_location_is_asked_at_most_the_pinned_number_of_times_then_passed_over(tmp_path):
+    calls, waits = [], []
+    answers = {"https://a/x": [_http_error(503) for _ in range(tc.FETCH_ATTEMPTS + 2)],
+               "https://b/x": [DATA]}
+    url = tc.fetch_verified(["https://a/x", "https://b/x"], dest=tmp_path / "f",
+                            opener=_sequence_opener(answers, calls), sleep=waits.append, **GOOD)
+    assert url == "https://b/x"
+    assert calls == ["https://a/x"] * tc.FETCH_ATTEMPTS + ["https://b/x"]
+    assert waits == list(tc.FETCH_RETRY_DELAYS)
+
+
+def test_when_every_attempt_fails_the_refusal_says_how_many_and_what_the_last_one_gave(tmp_path):
+    answers = {"https://a/x": [_http_error(502)] * (tc.FETCH_ATTEMPTS - 1) + [_http_error(503)]}
+    with pytest.raises(tc.ToolchainError, match="no location gave the pinned bytes") as raised:
+        tc.fetch_verified(["https://a/x"], dest=tmp_path / "f",
+                          opener=_sequence_opener(answers, []), sleep=lambda _: None, **GOOD)
+    message = str(raised.value)
+    assert f"after {tc.FETCH_ATTEMPTS} attempts" in message and "HTTP Error 503" in message
+    assert not (tmp_path / "f").exists()
+
+
+def test_the_attempts_and_waits_are_few_and_bounded():
+    assert tc.FETCH_ATTEMPTS == len(tc.FETCH_RETRY_DELAYS) + 1
+    assert 2 <= tc.FETCH_ATTEMPTS <= 5
+    assert all(isinstance(d, int) and d > 0 for d in tc.FETCH_RETRY_DELAYS)
+    assert list(tc.FETCH_RETRY_DELAYS) == sorted(tc.FETCH_RETRY_DELAYS), "the waits grow"
+    assert sum(tc.FETCH_RETRY_DELAYS) <= 120, "a failing location costs minutes, not more"
+
+
+def test_each_retry_is_announced_with_the_location_and_what_it_gave(tmp_path, capsys):
+    answers = {"https://a/x": [_http_error(503), DATA]}
+    tc.fetch_verified(["https://a/x"], dest=tmp_path / "f", opener=_sequence_opener(answers, []),
+                      sleep=lambda _: None, **GOOD)
+    err = capsys.readouterr().err
+    assert "https://a/x" in err and "HTTP Error 503" in err
+    assert f"attempt 2 of {tc.FETCH_ATTEMPTS}" in err
+
+
+def test_without_an_injected_sleep_the_real_clock_is_waited_on(tmp_path, monkeypatch):
+    waits = []
+    monkeypatch.setattr(tc.time, "sleep", waits.append)
+    answers = {"https://a/x": [_http_error(500), DATA]}
+    tc.fetch_verified(["https://a/x"], dest=tmp_path / "f", opener=_sequence_opener(answers, []),
+                      **GOOD)
+    assert waits == [tc.FETCH_RETRY_DELAYS[0]]
+
+
+def test_no_retry_is_begun_once_the_locations_time_budget_cannot_cover_its_wait(
+        tmp_path, monkeypatch):
+    clock = iter([0.0, 9.0])
+    monkeypatch.setattr(tc.time, "monotonic", lambda: next(clock))
+    calls, waits = [], []
+    answers = {"https://a/x": [_http_error(503), DATA]}
+    with pytest.raises(tc.ToolchainError, match="HTTP Error 503"):
+        tc.fetch_verified(["https://a/x"], dest=tmp_path / "f", budget=10,
+                          opener=_sequence_opener(answers, calls), sleep=waits.append, **GOOD)
+    assert calls == ["https://a/x"] and waits == []
+
+
+def test_the_time_budget_covers_every_attempt_of_a_location_together(tmp_path, monkeypatch):
+    """The budget is the location's in all, not each attempt's: a retry does
+    not start a fresh one. Here the second attempt begins inside the budget
+    and its read runs past the deadline set before the first."""
+    clock = itertools.chain([0.0, 0.0], itertools.repeat(101.0))
+    monkeypatch.setattr(tc.time, "monotonic", lambda: next(clock))
+    calls = []
+    answers = {"https://a/x": [_http_error(503), DATA]}
+    with pytest.raises(tc.ToolchainError, match="time budget"):
+        tc.fetch_verified(["https://a/x"], dest=tmp_path / "f", budget=100,
+                          opener=_sequence_opener(answers, calls), sleep=lambda _: None,
+                          **GOOD)
+    assert calls == ["https://a/x"] * 2 and not (tmp_path / "f").exists()
+
+
+def test_the_package_fetch_asks_a_failing_package_again(tmp_path, monkeypatch):
+    waits = []
+    monkeypatch.setattr(tc.time, "sleep", waits.append)
+    one = b"first package"
+    lock = {"packages": [{"url": "https://snapshot/x/a_1_amd64.deb", "size": len(one),
+                          "sha256": hashlib.sha256(one).hexdigest()}]}
+    answers = {"https://snapshot/x/a_1_amd64.deb": [_http_error(502), one]}
+    assert tc.fetch_debs(lock, tmp_path / "debs", opener=_sequence_opener(answers, [])) == [
+        "a_1_amd64.deb"]
+    assert waits == [tc.FETCH_RETRY_DELAYS[0]]
 
 
 def test_packages_are_kept_only_when_each_matches_the_lock_and_into_an_empty_folder(tmp_path):

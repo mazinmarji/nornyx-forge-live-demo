@@ -2,6 +2,16 @@
 
 ## Unreleased — hardening from adversarial review
 
+- The installer toolchain's fetch asks a location again when it fails in a
+  way that may pass (A-069): a server error or rate limit (429, 500, 502,
+  503, 504), or a refused, reset, cut-off or timed-out connection. Up to
+  four attempts, after waits of 5, 15 and 45 seconds, within the location's
+  existing time budget, each retry announced on standard error. A 4xx, a
+  certificate that cannot be verified, a spent budget and an answer of other
+  bytes are never asked again, and every byte kept is checked against its
+  pinned size and hashes exactly as before. The build packages each have one
+  location, so a single passing error from the snapshot archive used to
+  refuse the whole build.
 - The gate launch carries the worker's arguments as one array and hands the
   gate Forge's own standard input (A-068). `provider_gate` now starts Windows
   PowerShell with `-NonInteractive -Command`, whose one argument calls the

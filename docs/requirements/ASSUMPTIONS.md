@@ -9475,3 +9475,68 @@ yet.
 **Serves.** A-052, whose opt-in path this keeps able to start the gate it
 pins; and the rule that a credential never appears in an argument, an
 environment variable or a file.
+
+## A-069 The installer toolchain's fetch asks a location again, a few times, when it fails in a way that may pass; every byte it keeps is checked as before
+
+**The gap.** `fetch_verified` asked each location once. The build packages
+each have ONE location, the Ubuntu snapshot archive, and one build fetches
+dozens of them, so a single server error on any one refused the whole build.
+Observed on four consecutive attempts of the two `nsis-toolchain` jobs on one
+change and once more on `main` after it merged: HTTP 500, 502 and 503 from the
+snapshot archive, each time on a different package, while ranged requests for
+the same packages made between those runs returned 206. The refusals named
+the archive's failure, not a wrong byte; nothing the pins check was ever
+reached.
+
+**The rule now.** A location whose failure may pass (`_transient`) is asked
+again, up to `FETCH_ATTEMPTS` = 4 times, after waits of 5, 15 and 45 seconds
+(`FETCH_RETRY_DELAYS`). Transient means a server error or rate limit (429,
+500, 502, 503, 504), or a connection refused, reset, cut off or timed out,
+whether the request fails or the read does. Not transient, and never asked
+again: any other HTTP status (a 4xx above all), a certificate that cannot be
+verified, a spent time budget, any other error, and above all an answer of
+other bytes. `FETCH_BUDGET_SECONDS` stays the budget of a location IN ALL,
+attempts and waits included: no retry starts whose wait the budget cannot
+cover. Each retry is announced on standard error with the location, what it
+gave and which attempt follows. When every attempt fails, the refusal names
+the location, what the last attempt gave and how many were made.
+
+The checks on what is kept are untouched: size, SHA-256 and (for the source)
+MD5, at most one byte past the pinned size, written through a partial file
+only after they pass. Asking again changes how often a location is asked,
+never what it must give.
+
+**Tests.** `tests/test_nsis_toolchain.py`, 196 -> 223:
+- eleven transient failures (five statuses, refused, reset, timed out, a short
+  read, a dropped connection, a reset during the read), each asked again and
+  the pinned bytes kept, after the pinned waits in order;
+- seven lasting failures (four 4xx, a certificate, another error, other
+  bytes), each passed over at once with no wait;
+- other bytes after a transient failure ending the asking, nothing kept;
+- a location asked exactly `FETCH_ATTEMPTS` times, then the next one tried;
+- the refusal naming the attempt count and the last failure;
+- the attempts and waits few, growing and bounded;
+- each retry announced; the real clock waited on when no sleep is injected;
+- no retry begun whose wait the location's budget cannot cover, and the
+  budget shared by every attempt rather than renewed by a retry;
+- the package fetch asking a failing package again.
+
+Each guard was broken once by hand (fourteen breaks: no retry, retrying
+every 4xx, retrying other bytes, retrying a certificate failure, retrying any
+other error, no retry on a reset connection, no retry on a 5xx, one attempt
+too many, the waits out of order, the budget not counting the wait, a fresh
+budget for each attempt, the announcement sent to standard output, no real
+wait, and the attempt count dropped from the refusal), and each break failed
+a test.
+
+**Assumed.** That the snapshot archive's 5xx answers are passing, as observed:
+the same packages served correctly between the failed runs. If the archive
+stays down for minutes, the build is still refused, as before, with the
+attempts named.
+
+**Bounds stated here.** A failing package costs at most 65 seconds of waiting
+before it is refused. Nothing here adds a location, changes a pin, or accepts
+a byte the pins would refuse.
+
+**Serves.** The `nsis-toolchain` jobs, whose refusals should name a wrong
+input rather than a passing server error.
