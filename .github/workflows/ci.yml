@@ -711,7 +711,7 @@ jobs:
       - name: Check the pins
         run: python scripts/windows_installer/build_nsis_toolchain.py check
       - name: Restore the build packages of an earlier run of this lock
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/nsis-debs-cache
           key: nsis-build-debs-${{ hashFiles('scripts/windows_installer/nsis-build-debs.json') }}
