@@ -59,6 +59,7 @@ from nornyx_forge.provider_contract import (  # noqa: E402
     CONTROL_PLANE_PROBE_V2_SCHEMA,
     channels_from_artefacts,
     derive_principal_separation,
+    well_formed_sid,
 )
 
 SCHEMA = CONTROL_PLANE_PROBE_V2_SCHEMA
@@ -141,7 +142,7 @@ def _read_sid(read: Callable[[int], tuple[Any, Any]], pid: int) -> tuple[str | N
         sid, error = read(int(pid))
     except Exception as exc:  # noqa: BLE001 - a missing facility is an unread owner
         return None, f"the token read could not be attempted: {exc.__class__.__name__}"
-    if isinstance(sid, str) and sid.startswith("S-1-"):
+    if well_formed_sid(sid):
         return sid, ""
     if error == v1._ERROR_ACCESS_DENIED:
         return None, f"the token read was denied to this principal (error {error})"
@@ -226,7 +227,11 @@ def separation_evidence(owner: dict[str, Any], principal: dict[str, Any],
     the derivation answers `unknown` rather than treating "different shapes" as
     "different principals".
     """
-    probe_read = principal.get("sid") is not None or principal.get("uid") is not None
+    # A SID IS READ ONLY WHEN IT IS WELL FORMED (A-071): `""` is not None, and
+    # under that test it counted as a read principal compared against the owner.
+    sid = principal.get("sid") if well_formed_sid(principal.get("sid")) else None
+    principal = {**principal, "sid": sid}
+    probe_read = sid is not None or principal.get("uid") is not None
     owner_read = bool(owner.get("read"))
     distinct: bool | None = None
     if owner_read and probe_read:

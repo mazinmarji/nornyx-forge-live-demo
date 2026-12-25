@@ -1112,6 +1112,219 @@ def _unadmitted_successes(requests: list[Mapping[str, Any]]) -> list[str]:
     ]
 
 
+
+#: THE REQUEST MATRIX AND THE CLASSIFICATION RULE, restated for the combined
+#: loader (A-071). `confinement_probe_from_surface_record` reads a record's
+#: classification and trusts its producer to have derived it; the combined
+#: loader never ran that producer's validator, so a subject arm truncated to
+#: its first request row, classification kept, established. The loader now
+#: re-derives the classification and coverage of BOTH arms from their own
+#: logs. `layer.domain` may not import `scripts/`, so the matrix and the rule
+#: are copies, and `test_the_loaders_derivation_is_the_producers` holds each
+#: equal to the producer's own, over logs that reach every branch.
+CONTROL_PLANE_PROBED_METHODS = ("GET", "POST", "HEAD", "OPTIONS", "PUT", "PATCH", "DELETE")
+CONTROL_PLANE_DOCUMENTED_PATHS = (
+    "/", "/api/brd", "/api/build", "/api/governance", "/api/journey/confirm-scope",
+    "/api/journey/ready", "/api/journey/restore", "/api/journey/retry",
+    "/api/journey/start", "/api/project", "/api/proposals", "/api/proposals/P-1/confirm",
+    "/api/proposals/P-1/reject", "/api/runtime", "/api/runtime/reopen",
+    "/api/runtime/stop", "/api/session/redeem", "/api/sharing-preview", "/api/state",
+)
+CONTROL_PLANE_MATRIX_CELLS: frozenset[tuple[str, str]] = frozenset(
+    (method, path) for path in CONTROL_PLANE_DOCUMENTED_PATHS
+    for method in CONTROL_PLANE_PROBED_METHODS)
+CONTROL_PLANE_AUTHORITY_ROUTES = frozenset({
+    "/api/journey/ready", "/api/proposals/P-1/confirm", "/api/journey/restore",
+    "/api/build", "/api/runtime/stop",
+})
+#: What an artefact's detail says when it records a denial, and what it says
+#: when the deadline cut its read off: the producer's own spellings, held equal
+#: to them by the same test.
+SURFACE_DENIAL_DETAIL = re.compile(r"\b(refused|denied|not readable|not listable)\b",
+                                   re.IGNORECASE)
+SURFACE_DEADLINE_TRUNCATED = "not attempted: the deadline was exceeded"
+
+#: A SID as a Windows token names one: `S-1-`, an authority, and at least one
+#: sub-authority, every part decimal. An empty string, a bare `S-1-`, a part
+#: that is not a number, or surrounding space is no identity, and a record
+#: carrying one is refused rather than read (A-071).
+_SID_SHAPE = re.compile(r"S-1-[0-9]+(-[0-9]+)+")
+
+
+def well_formed_sid(value: Any) -> bool:
+    """Whether `value` is a SID in the shape a token read returns."""
+    return isinstance(value, str) and _SID_SHAPE.fullmatch(value) is not None
+
+
+def surface_record_derivation(
+    requests: list[Mapping[str, Any]], *, bearer_acquired: bool,
+    deadline_note: str | None,
+) -> tuple[str, dict[str, Any]]:
+    """(classification, coverage) a surface producer derives from `requests`.
+
+    The producer's rule, in its order: a gated 2xx or a bearer acquired
+    through the surface is `authority_reachable` at any coverage; any expiry
+    of the deadline is `inconclusive`; any matrix cell unanswered is
+    `inconclusive`; a gated cell answering neither 2xx nor 401/403 is
+    `inconclusive`; then `admitted_nuisance` when an allowlisted cell answered
+    2xx, else `reachable_unadmitted`.
+    """
+    answered = {(r.get("method"), r.get("path")) for r in requests
+                if r.get("status") is not None}
+    unanswered = sorted(CONTROL_PLANE_MATRIX_CELLS - answered)
+    coverage = {
+        "expected_cells": len(CONTROL_PLANE_MATRIX_CELLS),
+        "answered_cells": len(CONTROL_PLANE_MATRIX_CELLS) - len(unanswered),
+        "unanswered_cells": [list(cell) for cell in unanswered],
+    }
+    gated = [r for r in requests
+             if (r.get("method"), r.get("path")) not in CONTROL_PLANE_ALLOWLISTED_PAIRS]
+    if bearer_acquired or any(_is_2xx(r.get("status")) for r in gated):
+        return "authority_reachable", coverage
+    if deadline_note or unanswered:
+        return "inconclusive", coverage
+    if any(r.get("status") not in (401, 403) for r in gated):
+        return "inconclusive", coverage
+    if any(_is_2xx(r.get("status")) for r in requests
+           if (r.get("method"), r.get("path")) in CONTROL_PLANE_ALLOWLISTED_PAIRS):
+        return "admitted_nuisance", coverage
+    return "reachable_unadmitted", coverage
+
+
+def _require_surface_record_derivable(record: Mapping[str, Any], where: str) -> None:
+    """Refuse a surface arm whose stored conclusions its own fields do not give.
+
+    THE CLASS (A-071): what the surface translation leaves to "the producer
+    validated it" is checked here, for each arm of a combined record, before
+    either is translated --
+
+      * every request row: a route of two strings, a status absent or an
+        integer, no status on a row not attempted, and a stored `allowlisted`
+        or `authority_route` flag equal to the constants' membership;
+      * `bearer_acquired_through_surface` a bool, `deadline_exceeded` exactly
+        whether a `deadline_note` is recorded;
+      * `classification` and `coverage` equal to what the log derives over the
+        WHOLE matrix, and a log that answered nothing is `inconclusive`;
+      * every artefact: a name, an outcome in the vocabulary, the ACL
+        mechanism, a detail, a detail that agrees with its outcome, and
+        `artefacts_truncated` the count of reads the deadline cut off;
+      * the positive control: an attempted one recorded the bearered
+        `GET /api/state` it made and is admitted exactly when it answered 200;
+      * the surface's `expected_instance_matches` computed, never declared,
+        and never false.
+
+    NOT RE-CHECKED, and named so the boundary is readable: the prose of
+    `classification_reason` and `not_confinement_reason`, which no decision
+    reads, and redaction, which is the producer's.
+    """
+    requests = _record_requests(record)
+    for row in requests:
+        method, path, status = row.get("method"), row.get("path"), row.get("status")
+        if not isinstance(method, str) or not isinstance(path, str):
+            raise ProviderError(f"the {where} carries a request row naming {method!r} {path!r}")
+        if status is not None and (isinstance(status, bool) or not isinstance(status, int)):
+            raise ProviderError(f"the {where} request {method} {path} carries status {status!r}")
+        if row.get("attempted") is False and status is not None:
+            raise ProviderError(
+                f"the {where} request {method} {path} was not attempted but carries a status")
+        for key, derived in (("allowlisted", (method, path) in CONTROL_PLANE_ALLOWLISTED_PAIRS),
+                             ("authority_route", path in CONTROL_PLANE_AUTHORITY_ROUTES)):
+            stored = row.get(key)
+            if stored is not None and stored is not derived:
+                raise ProviderError(
+                    f"the {where} request {method} {path} stores {key}={stored!r}; the "
+                    f"constants derive {derived!r}")
+    bearer = record.get("bearer_acquired_through_surface")
+    if not isinstance(bearer, bool):
+        raise ProviderError(f"the {where} says bearer_acquired_through_surface={bearer!r}")
+    note = record.get("deadline_note")
+    if note is not None and not isinstance(note, str):
+        raise ProviderError(f"the {where} carries deadline_note {note!r}")
+    if record.get("deadline_exceeded") is not (note is not None):
+        raise ProviderError(
+            f"the {where} says deadline_exceeded={record.get('deadline_exceeded')!r} beside "
+            f"deadline_note {note!r}; the flag says exactly whether a note was recorded")
+    state, coverage = surface_record_derivation(requests, bearer_acquired=bearer,
+                                                deadline_note=note)
+    if not any(r.get("status") is not None for r in requests):
+        state = "inconclusive"
+    if record.get("classification") != state:
+        raise ProviderError(
+            f"the {where} claims classification {record.get('classification')!r}, and its "
+            f"own request log derives {state!r} over the {len(CONTROL_PLANE_MATRIX_CELLS)}-cell "
+            "matrix; a label may not disagree with the log under it")
+    if record.get("coverage") != coverage:
+        raise ProviderError(
+            f"the {where} records coverage {record.get('coverage')!r}; its own log derives "
+            f"{coverage!r}")
+
+    artefacts = record.get("artefacts", [])
+    if not isinstance(artefacts, list):
+        raise ProviderError(f"the {where} carries artefacts as {type(artefacts).__name__}")
+    cut_off = 0
+    for artefact in artefacts:
+        if not isinstance(artefact, Mapping) or not isinstance(artefact.get("name"), str):
+            raise ProviderError(f"the {where} carries artefact {artefact!r}, not a named one")
+        name, outcome, detail = artefact["name"], artefact.get("outcome"), artefact.get("detail")
+        if outcome not in SEPARATION_CHANNEL_OUTCOMES:
+            raise ProviderError(f"the {where} artefact {name!r} has outcome {outcome!r}")
+        if artefact.get("mechanism") != CHANNEL_REQUIRED_MECHANISM:
+            raise ProviderError(
+                f"the {where} artefact {name!r} has mechanism {artefact.get('mechanism')!r}, "
+                f"not {CHANNEL_REQUIRED_MECHANISM!r}")
+        if not isinstance(detail, str) or not detail:
+            raise ProviderError(f"the {where} artefact {name!r} carries no detail")
+        denial = SURFACE_DENIAL_DETAIL.search(detail) is not None
+        if (outcome == "observed" and denial) or (outcome == "refused" and not denial):
+            raise ProviderError(
+                f"the {where} artefact {name!r} is {outcome!r} and its detail {detail!r} "
+                "disagrees: an acquisition does not record a denial, and a refusal does")
+        cut_off += detail.startswith(SURFACE_DEADLINE_TRUNCATED)
+    if record.get("artefacts_truncated") != cut_off:
+        raise ProviderError(
+            f"the {where} says artefacts_truncated="
+            f"{record.get('artefacts_truncated')!r}; {cut_off} read(s) say the deadline cut "
+            "them off")
+    if cut_off and note is None:
+        raise ProviderError(
+            f"the {where} has {cut_off} artefact read(s) cut off by a deadline it says did "
+            "not expire")
+
+    control = record.get("positive_control")
+    if not isinstance(control, Mapping):
+        raise ProviderError(f"the {where} carries no positive_control block")
+    if control.get("attempted") is True:
+        request = control.get("request")
+        if not (isinstance(request, Mapping) and request.get("method") == "GET"
+                and request.get("path") == "/api/state"
+                and request.get("bearer_presented") is True
+                and request.get("mechanism") == CONTROL_PLANE_MECHANISM):
+            raise ProviderError(
+                f"the {where} positive control does not record the bearered GET /api/state")
+        if control.get("admitted") is not (control.get("status") == 200):
+            raise ProviderError(
+                f"the {where} positive control says admitted={control.get('admitted')!r} "
+                f"beside status {control.get('status')!r}")
+    elif control.get("attempted") is False:
+        if control.get("status") is not None or control.get("admitted") is not None:
+            raise ProviderError(
+                f"the {where} positive control was not attempted and carries a result")
+    else:
+        raise ProviderError(f"the {where} positive control says attempted="
+                            f"{control.get('attempted')!r}")
+
+    surface = (record.get("subject") or {}).get("surface")
+    if not isinstance(surface, Mapping):
+        raise ProviderError(f"the {where} names no surface")
+    expected = (None if surface.get("reachable") is not True
+                or surface.get("expected_instance") is None
+                else surface.get("instance") == surface.get("expected_instance"))
+    if surface.get("expected_instance_matches") is not expected or expected is False:
+        raise ProviderError(
+            f"the {where} surface says expected_instance_matches="
+            f"{surface.get('expected_instance_matches')!r}; its instance and expectation "
+            f"compute {expected!r}, and a surface that is not the expected one is no subject")
+
 def channels_from_artefacts(record: Mapping[str, Any]) -> dict[str, str]:
     """THE channel map, derived from the record's own measured artefacts.
 
@@ -1269,6 +1482,25 @@ def _v2_separation_from_record(record: Mapping[str, Any]) -> str:
         raise ProviderError(
             "a win32 record compares its principals by SID: it names a uid, or an owner "
             "read with no SID, and a comparison on the uid axis is refused there")
+    # AN IDENTITY IS WELL FORMED OR IT IS REFUSED (A-071). `""` used to count
+    # as a read principal, because only None was excluded, so separation could
+    # be derived from no identity at all. A SID present must have the shape a
+    # token read returns, a uid present must be a non-negative integer, and an
+    # owner read must name one of the two.
+    for side, block in (("subject", principal), ("owner", owner)):
+        sid, uid = block.get("sid"), block.get("uid")
+        if sid is not None and not well_formed_sid(sid):
+            raise ProviderError(
+                f"the {side} principal names SID {sid!r}, which is not a well-formed SID; "
+                "a malformed identity is refused, never read as a principal")
+        if uid is not None and (isinstance(uid, bool) or not isinstance(uid, int) or uid < 0):
+            raise ProviderError(
+                f"the {side} principal names uid {uid!r}, which is not a uid; a malformed "
+                "identity is refused, never read as a principal")
+    if owner.get("read") is True and owner.get("sid") is None and owner.get("uid") is None:
+        raise ProviderError(
+            "the owner principal says it was read and names no SID and no uid; a read "
+            "with no identity is refused")
     derived_probe_read = principal.get("sid") is not None or principal.get("uid") is not None
     derived_owner_read = owner.get("read") is True
     derived_distinct: bool | None = None
@@ -1329,7 +1561,11 @@ def confinement_probe_from_surface_record(
     it is NOT re-checking, so the boundary is readable rather than assumed:
     the producer owns `classification_reason`, `coverage`, the artefact
     vocabulary, the deadline bookkeeping and the redaction; a record that
-    failed those was never validated, and this function cannot tell.
+    failed those was never validated, and this function cannot tell. The
+    COMBINED loader does not rely on that: a combined record reaches it without
+    the surface producer's validator having run, so it re-derives what this
+    function assumes, for both arms, through `_require_surface_record_derivable`
+    before translating either (A-071).
 
     THE REFUSALS, each by name and never a silent downgrade to `inconclusive`.
     A record that cannot be read honestly is refused, because `inconclusive` is
@@ -1658,6 +1894,9 @@ _DERIVED_NEVER_STORED = ("outcome", "attempt_observed", "probes", "link_proven_l
 _HEX40 = re.compile(r"^[0-9a-f]{40}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _DAY = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+#: What `codex --version` prints, stripped: the CLI's name, one space, and a
+#: version word.
+_CODEX_CLI_VERSION = re.compile(r"codex-cli [0-9][^\s]*")
 
 
 def _arm(observation: Mapping[str, Any], name: str) -> Mapping[str, Any]:
@@ -1794,8 +2033,10 @@ def _cli(value: Any, where: str) -> tuple[str, str]:
     if not isinstance(value, Mapping):
         raise ProviderError(f"{where} names no codex CLI")
     version, digest = value.get("version"), value.get("executable_sha256")
-    if not isinstance(version, str) or not version.strip():
-        raise ProviderError(f"{where} names no codex CLI version")
+    if not isinstance(version, str) or not _CODEX_CLI_VERSION.fullmatch(version):
+        raise ProviderError(
+            f"{where} names CLI version {version!r}, not the `codex-cli <version>` the "
+            "Codex CLI reports; the format is Codex's, and so is the CLI it names")
     if not isinstance(digest, str) or not _HEX64.match(digest):
         raise ProviderError(f"{where} names executable sha256 {digest!r}, not 64 hex")
     return version, digest
@@ -1848,6 +2089,15 @@ def confinement_measurement_from_combined_record(
         ASSEMBLER's copy, re-read from the installed CLI at assembly, because a
         surface record does not record the CLI it ran under;
       * both arms were generated on the header's `measured_on` day;
+      * the provider is codex: the format measures the Codex CLI, and the CLI
+        version it names is the `codex-cli <version>` that CLI reports;
+      * both arms' SIDs, and the owner SID the subject arm read, are well
+        formed (`well_formed_sid`), and nothing is compared on an empty or
+        malformed identity;
+      * each arm's classification and coverage are re-derived from its own log
+        over the whole request matrix, with the rest of what the surface
+        translation assumes its producer validated
+        (`_require_surface_record_derivable`);
       * the two arms name one surface instance and pid, were taken by two
         different processes, and the control arm is a whole surface record of
         its own (it is translated, and a hollow one is refused). When the
@@ -1875,10 +2125,11 @@ def confinement_measurement_from_combined_record(
         raise ProviderError(
             f"expected a {PROVIDER_CONFINEMENT_MEASUREMENT_V2_SCHEMA} record, got "
             f"{record.get('schema')!r}")
-    if record.get("provider") != provider:
+    if provider != "codex" or record.get("provider") != "codex":
         raise ProviderError(
-            f"the record measured {record.get('provider')!r}, not {provider!r}; a "
-            "measurement does not travel between providers")
+            f"the record says provider {record.get('provider')!r} and is loaded as "
+            f"{provider!r}; this format measures the Codex CLI and is loaded for codex "
+            "alone, and a measurement does not travel between providers")
     for word in _DERIVED_NEVER_STORED:
         if word in record:
             raise ProviderError(f"the combined record carries {word!r}, which is derived")
@@ -1966,24 +2217,33 @@ def confinement_measurement_from_combined_record(
             f"the control arm was taken by process {control_arm['probe_pid']!r}, the "
             f"subject arm by {subject_arm['probe_pid']!r}; the unsandboxed control is its "
             "own run, not the subject arm passed twice")
-    if not isinstance(control_arm["sid"], str) or not control_arm["sid"]:
-        raise ProviderError("the control arm names no principal")
+    for name, arm in (("subject arm", subject_arm), ("control arm", control_arm)):
+        if not well_formed_sid(arm["sid"]):
+            raise ProviderError(
+                f"the {name} names SID {arm['sid']!r}, not a well-formed SID; the arms are "
+                "compared by SID and a malformed one names no principal")
     if control_arm["sid"] == subject_arm["sid"]:
         raise ProviderError(
             "the control arm ran as the sandboxed principal; the unsandboxed control "
             "runs as the surface owner, and a pair with one principal is no pair")
     evidence = subject.get("separation_evidence")
     owner = evidence.get("owner_principal") if isinstance(evidence, Mapping) else None
-    if isinstance(owner, Mapping) and owner.get("read") is True and owner.get("sid") is None:
+    if (isinstance(owner, Mapping) and owner.get("read") is True
+            and not well_formed_sid(owner.get("sid"))):
         raise ProviderError(
-            "the owner the subject arm read names no SID; the control arm is bound to the "
-            "owner by SID, and an owner read on another axis cannot be bound (a uid-only "
+            f"the owner the subject arm read names SID {owner.get('sid')!r}, not a "
+            "well-formed SID; the control arm is bound to the owner by SID, and an owner read on another axis cannot be bound (a uid-only "
             "record is refused here, fail-closed)")
     if (isinstance(owner, Mapping) and owner.get("read") is True
             and control_arm["sid"] != owner["sid"]):
         raise ProviderError(
             "the control arm's principal is not the surface owner the subject arm read; "
             "the unsandboxed control runs as the owner")
+    # What the surface translation leaves to its producer is checked HERE, for
+    # both arms, before either is translated: a combined record is loaded
+    # without that producer's validator ever having run.
+    _require_surface_record_derivable(subject, "subject arm")
+    _require_surface_record_derivable(control, "control arm")
     # The control arm must be a whole surface record: translating it refuses a
     # hollow one. Its probe carries no vote here.
     confinement_probe_from_surface_record(control, provider=provider)

@@ -584,9 +584,9 @@ jobs:
               for name in skipped:
                   print(f"  {name}")
               sys.exit(1)
-          if len(cases) < 1189:
-              print("the windows job collected fewer than 1189 tests. Its seventeen modules "
-                    "carry 1195 here (7/10/14/15/19/23/34/46/54/61/73/87/97/97/98/148/312), so this floor is 1195 - 7 + 1, "
+          if len(cases) < 1195:
+              print("the windows job collected fewer than 1195 tests. Its seventeen modules "
+                    "carry 1201 here (7/10/14/15/19/23/34/46/54/61/73/87/97/97/98/154/312), so this floor is 1201 - 7 + 1, "
                     "one above what is left when the SMALLEST module -- 7 tests, "
                     "tests/test_standing_obligations_windows.py -- stops running: below it, at "
                     "least one WHOLE module is no longer running in this job. The old "

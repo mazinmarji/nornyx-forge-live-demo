@@ -9658,7 +9658,7 @@ properties at one revision, with one CLI. And A-034 limit 3 said the Windows
 owner's principal could not be read, so no Windows record could derive
 `separated`.
 
-**The rule now.** Four pieces, and none moves authority.
+**The rule now.** Five pieces, and none moves authority.
 
 - `provider_contract.PLATFORM_WORDS` is THE mapping from a raw host word to the
   table's word, as data in the contract; `onboarding_app` imports it. It is
@@ -9697,6 +9697,25 @@ owner's principal could not be read, so no Windows record could derive
   host is NOT checked: no section records a host identity. The control-plane
   probe is derived through `confinement_probe_from_surface_record` and never
   stored.
+- The combined loader checks what the surface translation leaves to "the
+  producer validated it", for BOTH arms, before translating either: a combined
+  record reaches it without the surface producer's validator having run. Each
+  arm's classification and coverage are re-derived from its own request log
+  over the whole request matrix (a subject arm truncated to one row,
+  classification kept, used to establish), with the rows' stored flags, the
+  deadline bookkeeping, the artefact vocabulary and truncation count, the
+  positive control and the computed instance match. The matrix and the rule
+  are restated in the contract and held equal to the producer's by
+  `test_the_loaders_restated_matrix_is_the_producers` and
+  `test_the_loaders_derivation_is_the_producers`; the prose of
+  `classification_reason` and `not_confinement_reason`, which no decision
+  reads, and redaction are not re-checked. The format is Codex's alone: a
+  provider other than codex is refused, and the CLI version the record names
+  must be the `codex-cli <version>` that CLI reports. And an identity is well
+  formed or refused: a SID must be `S-1-` with decimal parts (`""` used to
+  count as a read principal, because only `None` was excluded), a uid a
+  non-negative integer, and an owner read must name one; the producer reads no
+  principal from a malformed SID either.
 - `scripts/probe_principal_separation.py` reads the Windows owner through one
   seam, `_token_user_sid` (`OpenProcess` with
   `PROCESS_QUERY_LIMITED_INFORMATION`, `OpenProcessToken`, `GetTokenInformation`

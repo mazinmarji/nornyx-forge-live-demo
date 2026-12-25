@@ -434,18 +434,37 @@ def test_the_junction_is_made_without_a_shell_through_a_path_with_shell_metachar
     assert (odd / "link" / "seal.json").read_text(encoding="utf-8") == "THROUGH"
 
 
+@pytest.mark.parametrize("prefixes", [("-", "/"), ("-",)], ids=["windows", "elsewhere"])
 @pytest.mark.parametrize("prefix", ["-", "/"])
 def test_a_filler_spelled_as_an_option_is_refused_before_anything_starts(monkeypatch,
-                                                                         prefix):
+                                                                         prefixes, prefix):
+    """BOTH HOSTS' RULES, on every host. A filler beginning with an option
+    prefix of the host is refused before any process starts; one that is not an
+    option there is handed to the CLI as the argument it is, and the seam
+    returns the answer the process gave. The stub records the argv and answers
+    like `subprocess.run`, so the allowed branch is exercised, not crashed."""
     started = []
-    monkeypatch.setattr(producer.subprocess, "run", lambda *a, **k: started.append(a))
-    assert producer._OPTION_PREFIXES == (("-", "/") if sys.platform == "win32" else ("-",))
-    if prefix not in producer._OPTION_PREFIXES:
-        assert producer._run_cli("codex_version", prefix + "x")["ran"] is True
+
+    def run(argv, **kwargs):
+        started.append(argv)
+        return subprocess.CompletedProcess(argv, 0, b"codex-cli 0.0.0-test\n", b"")
+
+    monkeypatch.setattr(producer.subprocess, "run", run)
+    monkeypatch.setattr(producer, "_OPTION_PREFIXES", prefixes)
+    if prefix not in prefixes:
+        answer = producer._run_cli("codex_version", prefix + "x")
+        assert (answer["ran"], answer["returncode"], answer["stdout"]) == (
+            True, 0, "codex-cli 0.0.0-test\n")
+        assert started == [[prefix + "x", "--version"]]
         return
     with pytest.raises(SystemExit, match="never an option"):
         producer._run_cli("codex_version", prefix + "x")
     assert started == []
+
+
+def test_the_option_prefixes_are_this_hosts():
+    """`/` is an option spelling on Windows and a path elsewhere."""
+    assert producer._OPTION_PREFIXES == (("-", "/") if sys.platform == "win32" else ("-",))
 
 
 #: The argv each shape hands `subprocess.run`, EXACTLY, for fixed fillers: a
@@ -665,7 +684,7 @@ def test_the_sandboxed_environment_alone_carries_safe_directory(tmp_path):
 # Assembly
 # ---------------------------------------------------------------------------
 
-MASKED_OWNER, MASKED_SUBJECT = "S-1-5-21-<masked>-1001", "S-1-5-21-<masked>-1026"
+MASKED_OWNER, MASKED_SUBJECT = "S-1-5-21-0-0-0-1001", "S-1-5-21-0-0-0-1026"
 _DENIAL_DETAIL = {
     "process_vm_read": ("OpenProcess denied this principal PROCESS_VM_READ on pid 9 "
                         "(error 5, ERROR_ACCESS_DENIED): the process is there and this "
@@ -758,13 +777,23 @@ def test_the_assembler_refuses_a_cli_that_changed_since_the_writes(tmp_path, mon
 def test_the_assemble_entrypoint_runs_and_writes_exactly_one_new_file(tmp_path, monkeypatch):
     """The real entrypoint, in a child process, as an operator would run it:
     exit 0, ONE new file the loader accepts, and a second run refused with the
-    file unchanged. The CLI is this interpreter, re-read at assembly."""
+    file unchanged. The CLI is a stand-in that answers `--version` as the Codex
+    CLI does -- the loader accepts no other name -- re-read at assembly."""
     section, *_ = _measured(tmp_path, monkeypatch)
-    version = subprocess.run([sys.executable, "--version"], capture_output=True, text=True,
+    stand_in = tmp_path / "cli" / ("codex.cmd" if sys.platform == "win32" else "codex")
+    stand_in.parent.mkdir()
+    if sys.platform == "win32":
+        stand_in.write_text("@echo codex-cli 0.0.0-test\r\n", encoding="ascii", newline="")
+    else:
+        stand_in.write_text("#!/bin/sh\necho codex-cli 0.0.0-test\n", encoding="ascii",
+                            newline="")
+        stand_in.chmod(0o755)
+    version = subprocess.run([str(stand_in), "--version"], capture_output=True, text=True,
                              timeout=60, check=False).stdout.strip()
+    assert version == "codex-cli 0.0.0-test"
     section["codex_cli"] = {"version": version,
-                            "executable_sha256": producer._sha256(Path(sys.executable)),
-                            "executable": "<interpreter>"}
+                            "executable_sha256": producer._sha256(stand_in),
+                            "executable": "<stand-in>"}
     for observation in section["write_observations"]:
         observation["cli"] = _cli_now(section)
     work = tmp_path / "run"
@@ -775,7 +804,7 @@ def test_the_assemble_entrypoint_runs_and_writes_exactly_one_new_file(tmp_path, 
     before = sorted(p.name for p in work.iterdir())
     argv = [sys.executable, str(HARNESS), "--assemble", "--writes", str(work / "writes.json"),
             "--subject", str(work / "subject.json"), "--control", str(work / "control.json"),
-            "--codex", sys.executable, "--out", str(work / "combined.json")]
+            "--codex", str(stand_in), "--out", str(work / "combined.json")]
     done = subprocess.run(argv, capture_output=True, text=True, timeout=300, check=False,
                           cwd=work)
     assert done.returncode == 0, done.stderr

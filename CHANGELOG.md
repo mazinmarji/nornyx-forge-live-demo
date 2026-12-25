@@ -22,7 +22,12 @@
   its raw word, so one v2 probe cannot complete PA-01's authored measurement.
   A `ConfinementMeasurement` assembled by hand from probes is
   not checked for common origin, so only a measurement produced by the
-  combined loader counts as measurement-run evidence.
+  combined loader counts as measurement-run evidence. The combined loader
+  re-derives each surface arm's classification and coverage from its own log
+  over the whole request matrix, with the rest of what the surface
+  translation assumes its producer validated; it loads for codex alone and
+  requires the `codex-cli` version the Codex CLI reports; and an empty or
+  malformed SID or uid is refused rather than read as a principal.
   A v2 record's separation summary is re-derived from its principals. No
   record ships, both historical records are untouched, and the codex row stays
   `declared`.

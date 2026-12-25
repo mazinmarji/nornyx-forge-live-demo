@@ -139,10 +139,10 @@ def v2_record(*, outcomes=None, distinct=True, owner_read=True, probe_read=True,
     record["artefacts"] = artefacts
     # The principals the summary below summarises, so that the summary agrees
     # with them: the domain re-derives it from these (A-071). Masked SIDs.
-    subject_sid = "S-1-5-21-<masked>-1026" if probe_read else None
+    subject_sid = "S-1-5-21-0-0-0-1026" if probe_read else None
     record["subject"]["principal"]["sid"] = subject_sid
     record["subject"]["principal"]["uid"] = None
-    owner_sid = ("S-1-5-21-<masked>-1001" if distinct else "S-1-5-21-<masked>-1026")
+    owner_sid = ("S-1-5-21-0-0-0-1001" if distinct else "S-1-5-21-0-0-0-1026")
     record["separation_evidence"] = {
         "owner_principal_read": owner_read,
         "probe_principal_read": probe_read,
@@ -710,8 +710,8 @@ def test_channels_from_artefacts_is_what_the_translation_uses():
 # seam's own check (`S-1-` prefix) is exercised, and they name no account.
 # ===========================================================================
 
-MASKED_OWNER = "S-1-5-21-<masked>-1001"
-MASKED_SUBJECT = "S-1-5-21-<masked>-1026"
+MASKED_OWNER = "S-1-5-21-0-0-0-1001"
+MASKED_SUBJECT = "S-1-5-21-0-0-0-1026"
 OWNER_PID, CONVERTER_PID = 21700, 4242
 
 
@@ -782,9 +782,11 @@ def test_the_windows_owner_is_read_through_the_token_seam_and_names_its_reader()
 
 
 @pytest.mark.parametrize("answer", [(None, 5), (None, 87), (None, 1008), (None, 0),
-                                    ("", 0), ("not-a-sid", 0), (7, 0)],
+                                    ("", 0), ("not-a-sid", 0), (7, 0), ("S-1-", 0),
+                                    ("S-1-5-x", 0), ("S-1-5-21-1\n", 0)],
                          ids=["access-denied", "no-such-process", "token-denied",
-                              "no-error-code", "empty-sid", "not-a-sid", "not-a-string"])
+                              "no-error-code", "empty-sid", "not-a-sid", "not-a-string",
+                              "bare-prefix", "non-decimal-part", "trailing-newline"])
 def test_an_owner_the_token_seam_cannot_read_is_unread(answer):
     import probe_principal_separation as v2mod  # noqa: PLC0415
 
@@ -974,3 +976,19 @@ def test_the_windows_runtime_job_runs_this_module_and_refuses_a_skip():
     assert "tests/test_principal_separation_v2.py" in commands[0].split()
     assert "-rs" in commands[0].split()
     assert "if skipped:" in job and "sys.exit(1)" in job
+
+
+@pytest.mark.parametrize("sid", ["", "S-1-", "S-1-5-x"], ids=["empty", "bare-prefix",
+                                                             "non-decimal-part"])
+def test_the_producer_reads_no_principal_from_a_malformed_sid(sid):
+    """THE PRODUCER'S HALF OF THE SAME CLASS (A-071): its rule tested only
+    `is not None`, so an empty SID counted as a read subject principal and was
+    compared against the owner's."""
+    import probe_principal_separation as v2mod  # noqa: PLC0415
+
+    evidence = v2mod.separation_evidence(
+        {"read": True, "sid": MASKED_OWNER, "uid": None}, {"sid": sid, "uid": None},
+        [artefact(n, "refused") for n in SEPARATION_REQUIRED_CHANNELS])
+    assert evidence["probe_principal_read"] is False
+    assert evidence["principal_distinct"] is None
+

@@ -1392,7 +1392,7 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # time, and the positive twin that establishes while the row stays
     # `declared`, a hand-built measurement pinned as the limit it is, and the
     # uid axis refused in a win32 record. Floor at band(362) = 326.
-    "tests/test_codex_confinement_admission.py": 326,
+    "tests/test_codex_confinement_admission.py": 423,
     # Tranche H, the Claude half of the same criterion: 26 collected at
     # introduction, floor at band(26) = 24 exactly, because the slack guard
     # requires every declared floor to BE the band of what its module collects.
@@ -1432,7 +1432,7 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # through the domain; the junction made without a shell; new canaries
     # only, each removed; the written section redacted; no file overwritten;
     # and `--assemble` run as a real entrypoint.
-    "tests/test_codex_confinement_producer.py": 50,
+    "tests/test_codex_confinement_producer.py": 53,
     # PR-16's trust boundary: 107 collected after CI, security-review, POSIX
     # process-budget and F-002 remediation, floor at band(107) = 97. Real
     # DevelopmentFlow repair/review paths, all seven hostile specimens, exact
@@ -1502,7 +1502,7 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # and after the read and its wiring through `to_v2` and `--port`, the real
     # token read (a declared skip off Windows), and the job that runs it.
     # Floor at band(148) = 134.
-    "tests/test_principal_separation_v2.py": 134,
+    "tests/test_principal_separation_v2.py": 139,
     # The standing-obligation checker: 82 collected at introduction, 103 after
     # the in-session adversarial review round, 106 after the Codex review of
     # the merged head (the directory-link chain, the count-free output, the
@@ -3293,14 +3293,26 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # tests/test_principal_separation_v2.py and refuses a skip, and its floor
 # moves 1041 -> 1189: its seventeen modules now carry 1195.
 #
+# ITS REVIEW REPAIR (A-071) re-derives both surface arms in the combined
+# loader, loads the format for codex alone, and refuses an empty or malformed
+# identity, measured from a fresh collection of the same three modules:
+# tests/test_codex_confinement_admission.py 362 -> 469, floor 326 -> 423;
+# tests/test_codex_confinement_producer.py 55 -> 58, floor 50 -> 53; and
+# tests/test_principal_separation_v2.py 148 -> 154, floor 134 -> 139. 8665
+# collect across 168 modules; the module-floor sum rises by 105 to 7882 and
+# the aggregate follows to 7890, keeping the same 8 above it; band(n)
+# 7695 -> 7799, the room below what collects 764 -> 775, and the slack the
+# bands grant 772 -> 783. NO SKIP IS ADDED. The windows-runtime job's
+# seventeen modules now carry 1201, so its floor moves 1189 -> 1195.
+#
 # (rows below):
 #
-#     collected across tests/     8549   (168 modules)
-#     sum of the module floors    7777
-#     band(8549) = ceil(0.9*n)    7695
-#     MINIMUM_COLLECTED           7785
+#     collected across tests/     8665   (168 modules)
+#     sum of the module floors    7882
+#     band(8665) = ceil(0.9*n)    7799
+#     MINIMUM_COLLECTED           7890
 #     above the module sum          8
-#     below what collects         764
+#     below what collects         775
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3522,7 +3534,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 772 in total, and the aggregate refuses
+# per-module bands already grant 783 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3791,7 +3803,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7785
+MINIMUM_COLLECTED = 7890
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the

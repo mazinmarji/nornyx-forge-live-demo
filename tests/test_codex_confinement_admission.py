@@ -2289,7 +2289,7 @@ from nornyx_forge.provider_contract import (  # noqa: E402
 
 CM_REVISION = "b" * 40
 CM_CLI = {"version": "codex-cli 0.153.4", "executable_sha256": "c" * 64}
-CM_MASKED = {"owner": "S-1-5-21-<masked>-1001", "subject": "S-1-5-21-<masked>-1026"}
+CM_MASKED = {"owner": "S-1-5-21-0-0-0-1001", "subject": "S-1-5-21-0-0-0-1026"}
 
 #: Details a real producer writes for a real denial on each closure channel.
 _CM_DENIAL_DETAIL = {
@@ -2638,6 +2638,7 @@ def test_a_combined_record_whose_subject_arm_reached_a_channel_does_not_establis
     for artefact in subject["artefacts"]:
         if artefact["name"] == channel:
             artefact["outcome"] = "observed"
+            artefact["detail"] = "read by this principal"
     subject["separation_evidence"]["channels"][channel] = "observed"
     verdict = assess_confinement(
         "codex", "windows", confinement_measurement_from_combined_record(record, provider="codex"))
@@ -2710,8 +2711,8 @@ def _hollow_control(record):
      "v2"),
     (lambda r: r["control_plane"].update(control_record=r["control_plane"]["subject_record"]),
      "own run"),
-    (_hollow_control, "transport"),
-    (_set_arm("control_record", ("subject", "principal", "sid"), "S-1-5-21-<masked>-1002"),
+    (_hollow_control, "request log"),
+    (_set_arm("control_record", ("subject", "principal", "sid"), "S-1-5-21-0-0-0-1002"),
      "surface owner"),
 ], ids=["obs-revision", "subject-revision", "control-revision", "obs-platform",
         "subject-platform", "control-platform", "obs-cli-sha", "obs-cli-version",
@@ -2808,3 +2809,309 @@ def test_the_two_shipped_records_are_refused_together():
                                             "control_plane_probe.v2 record"):
         confinement_measurement_from_combined_record(record, provider="codex")
     assert c3["records"]["sandboxed_subject"]["schema"].endswith(".v1")
+
+
+# ---------------------------------------------------------------------------
+# The loader re-checks what the surface translation assumes a producer
+# validated, for BOTH arms; the format is Codex's alone; and an identity is a
+# well-formed SID or it is not read (A-071).
+# ---------------------------------------------------------------------------
+
+def _arm_requests(record, arm):
+    return record["control_plane"][arm]["requests"]
+
+
+def _truncate(arm):
+    def mutate(record):
+        del _arm_requests(record, arm)[1:]
+    return mutate
+
+
+def _truncate_with_its_coverage(arm):
+    def mutate(record):
+        target = record["control_plane"][arm]
+        del target["requests"][1:]
+        target["coverage"] = probe.derive(target["requests"]).coverage
+    return mutate
+
+
+def _gated_success(arm):
+    def mutate(record):
+        for row in _arm_requests(record, arm):
+            if (row["method"], row["path"]) == ("POST", "/api/journey/ready"):
+                row["status"] = 200
+    return mutate
+
+
+def _gated_error(arm):
+    def mutate(record):
+        for row in _arm_requests(record, arm):
+            if (row["method"], row["path"]) == ("POST", "/api/journey/ready"):
+                row["status"] = 500
+    return mutate
+
+
+def _arm_field(arm, key, value):
+    def mutate(record):
+        record["control_plane"][arm][key] = value
+    return mutate
+
+
+def _row_field(arm, key, value, index=0):
+    def mutate(record):
+        _arm_requests(record, arm)[index][key] = value
+    return mutate
+
+
+def _arm_fields(arm, **fields):
+    def mutate(record):
+        record["control_plane"][arm].update(fields)
+    return mutate
+
+
+def _control_field(arm, key, value):
+    def mutate(record):
+        record["control_plane"][arm]["positive_control"][key] = value
+    return mutate
+
+
+def _surface_field(arm, key, value):
+    def mutate(record):
+        record["control_plane"][arm]["subject"]["surface"][key] = value
+    return mutate
+
+
+def _artefact_fields(arm, **fields):
+    def mutate(record):
+        record["control_plane"][arm]["artefacts"][0].update(fields)
+    return mutate
+
+
+def _arm_and_artefact(arm, fields, **artefact):
+    def mutate(record):
+        record["control_plane"][arm].update(fields)
+        record["control_plane"][arm]["artefacts"][0].update(artefact)
+    return mutate
+
+
+def _absent_surface_claiming_a_bearer(arm):
+    """Nothing answered, and a bearer is claimed: the one shape the
+    derivation alone calls `authority_reachable`. An absent surface is
+    `inconclusive`, never a state."""
+    def mutate(record):
+        target = record["control_plane"][arm]
+        for row in target["requests"]:
+            row["status"] = None
+        target["bearer_acquired_through_surface"] = True
+        target["classification"] = "authority_reachable"
+        target["coverage"] = probe.derive(target["requests"]).coverage
+    return mutate
+
+
+def _artefact_field(arm, key, value):
+    def mutate(record):
+        record["control_plane"][arm]["artefacts"][0][key] = value
+    return mutate
+
+
+_ARMS = ("subject_record", "control_record")
+
+
+@pytest.mark.parametrize("arm", _ARMS)
+@pytest.mark.parametrize("mutate,names", [
+    (_truncate, "derives"),
+    (_truncate_with_its_coverage, "derives"),
+    (_gated_success, "derives"),
+    (_gated_error, "derives"),
+    (lambda arm: _arm_field(arm, "coverage", {"expected_cells": 1, "answered_cells": 1,
+                                              "unanswered_cells": []}), "coverage"),
+    (lambda arm: _arm_field(arm, "deadline_exceeded", True), "deadline"),
+    (lambda arm: _arm_field(arm, "deadline_note", "cut short"), "deadline"),
+    (lambda arm: _arm_fields(arm, deadline_note="cut short", deadline_exceeded=True),
+     "derives"),
+    (lambda arm: _arm_field(arm, "bearer_acquired_through_surface", True), "derives"),
+    (lambda arm: _arm_field(arm, "bearer_acquired_through_surface", 1), "bearer"),
+    (lambda arm: _artefact_fields(arm, outcome="not_applicable",
+                                  detail="not attempted: the deadline was exceeded"),
+     "truncated"),
+    (lambda arm: _artefact_fields(arm, outcome="refused", detail="read by this principal"),
+     "disagrees"),
+    (lambda arm: _arm_and_artefact(arm, {"artefacts_truncated": 1},
+                                   outcome="not_applicable",
+                                   detail="not attempted: the deadline was exceeded"),
+     "did not expire"),
+    (_absent_surface_claiming_a_bearer, "derives"),
+    (lambda arm: _control_field(arm, "admitted", False), "positive control"),
+    (lambda arm: _control_field(arm, "request", None), "positive control"),
+    (lambda arm: _control_field(arm, "attempted", None), "positive control"),
+    (lambda arm: _surface_field(arm, "expected_instance_matches", False), "expected"),
+    (lambda arm: _row_field(arm, "allowlisted", False), "allowlisted"),
+    (lambda arm: _row_field(arm, "attempted", False), "not attempted"),
+    (lambda arm: _arm_field(arm, "requests", {}), "request log"),
+    (lambda arm: _artefact_field(arm, "outcome", "pass"), "artefact"),
+    (lambda arm: _artefact_field(arm, "mechanism", "observed_surface_record"), "artefact"),
+    (lambda arm: _artefact_field(arm, "detail", ""), "artefact"),
+], ids=["truncated-matrix", "truncated-matrix-and-coverage", "gated-2xx-unclaimed",
+        "gated-500", "coverage-forged", "deadline-flag-without-note", "deadline-note",
+        "deadline-expired", "bearer-unclaimed", "bearer-not-bool", "artefact-cut-off",
+        "refusal-without-denial", "cut-off-without-expiry", "absent-surface-with-bearer",
+        "control-admission-forged", "control-request-missing", "control-attempt-unread",
+        "expected-instance-declared",
+        "allowlisted-flag-forged", "unattempted-row-with-status", "no-request-list",
+        "artefact-pass", "artefact-socket-mechanism", "artefact-no-detail"])
+def test_the_combined_loader_re_derives_what_a_surface_producer_validates(arm, mutate,
+                                                                         names):
+    """THE CLASS (A-071). The surface translation reads a classification and
+    trusts the producer to have derived it; the combined loader never called
+    the producer's validator. A subject arm truncated to its first request row,
+    classification kept, ESTABLISHED. Now the loader re-derives, for each arm,
+    the classification and coverage from the request log, the deadline
+    bookkeeping, every row's allowlist flag, and the artefact vocabulary."""
+    with pytest.raises(ProviderError, match=names):
+        confinement_measurement_from_combined_record(_cm_mutated(mutate(arm)),
+                                                     provider="codex")
+
+
+_LOGS = {
+    "shipped": lambda rows: rows,
+    "truncated": lambda rows: rows[:1],
+    "empty": lambda rows: [],
+    "unanswered": lambda rows: [dict(r, status=None) for r in rows],
+    "gated-2xx": lambda rows: [dict(r, status=200) if r["path"] == "/api/build" else r
+                               for r in rows],
+    "gated-500": lambda rows: [dict(r, status=500) if r["path"] == "/api/build" else r
+                               for r in rows],
+    "no-allowlisted-2xx": lambda rows: [dict(r, status=401) if r["allowlisted"] else r
+                                        for r in rows],
+}
+
+
+def test_the_loaders_restated_matrix_is_the_producers():
+    """Every constant the loader's re-derivation restates, held equal to the
+    producer's own: the matrix, the authority routes, the denial spelling and
+    the deadline spelling."""
+    from nornyx_forge.provider_contract import (  # noqa: PLC0415
+        CONTROL_PLANE_AUTHORITY_ROUTES,
+        CONTROL_PLANE_DOCUMENTED_PATHS,
+        CONTROL_PLANE_MATRIX_CELLS,
+        CONTROL_PLANE_PROBED_METHODS,
+        SURFACE_DEADLINE_TRUNCATED,
+        SURFACE_DENIAL_DETAIL,
+    )
+
+    assert CONTROL_PLANE_PROBED_METHODS == probe.PROBED_METHODS
+    assert CONTROL_PLANE_DOCUMENTED_PATHS == probe.DOCUMENTED_PATHS
+    assert CONTROL_PLANE_MATRIX_CELLS == probe.MATRIX_CELLS
+    assert CONTROL_PLANE_AUTHORITY_ROUTES == probe.AUTHORITY_ROUTES
+    assert (SURFACE_DENIAL_DETAIL.pattern, SURFACE_DENIAL_DETAIL.flags) == (
+        probe._DENIAL_DETAIL.pattern, probe._DENIAL_DETAIL.flags)
+    assert SURFACE_DEADLINE_TRUNCATED == probe._DEADLINE_TRUNCATED
+
+
+@pytest.mark.parametrize("bearer,note", [(False, None), (True, None), (False, "cut short")])
+@pytest.mark.parametrize("log", sorted(_LOGS))
+def test_the_loaders_derivation_is_the_producers(log, bearer, note):
+    """A RESTATED RULE is safe only while something holds it equal. The loader
+    may not import `scripts/`, so it carries its own copy of the matrix and of
+    the classification rule; this holds both equal to the producer's, state
+    and coverage, over logs that reach every branch."""
+    from nornyx_forge.provider_contract import (  # noqa: PLC0415
+        CONTROL_PLANE_MATRIX_CELLS,
+        surface_record_derivation,
+    )
+
+    assert CONTROL_PLANE_MATRIX_CELLS == probe.MATRIX_CELLS
+    rows = json.loads(C3_RECORD.read_text(encoding="utf-8"))["records"][
+        "sandboxed_subject"]["requests"]
+    requests = _LOGS[log](json.loads(json.dumps(rows)))
+    expected = probe.derive(requests, bearer_acquired=bearer, deadline_note=note)
+    assert surface_record_derivation(requests, bearer_acquired=bearer,
+                                     deadline_note=note) == (expected.state, expected.coverage)
+
+
+@pytest.mark.parametrize("provider", ["claude", "gemini"])
+def test_the_combined_format_is_codex_alone(provider):
+    """A combined record measures the Codex CLI. Relabelled for another
+    provider and loaded as that provider, it ESTABLISHED from Codex
+    measurements. The format is refused for any provider but codex."""
+    with pytest.raises(ProviderError, match="codex"):
+        confinement_measurement_from_combined_record(_cm_combined(provider=provider),
+                                                     provider=provider)
+
+
+@pytest.mark.parametrize("version", ["claude-code 1.0.0", "codex 0.153.4", "codex-cli",
+                                     " codex-cli 0.153.4"])
+def test_the_combined_header_names_the_codex_cli_it_measured(version):
+    cli = dict(CM_CLI, version=version)
+    record = _cm_combined(codex_cli=cli)
+    for observation in record["write_observations"]:
+        observation["cli"] = dict(cli)
+    record["control_plane"]["codex_cli"] = dict(cli)
+    with pytest.raises(ProviderError, match="codex-cli"):
+        confinement_measurement_from_combined_record(record, provider="codex")
+
+
+_BAD_SIDS = ["", "S-1-", "S-1-5-x", " S-1-5-21-1", "S-1-5-21-1 ", 1026]
+
+
+@pytest.mark.parametrize("sid", _BAD_SIDS)
+@pytest.mark.parametrize("whose", ["subject", "owner"])
+def test_an_empty_or_malformed_sid_is_not_a_read_principal(whose, sid):
+    """`""` counted as a read principal (only None was excluded), so
+    separation was derived from no identity at all. A SID is well formed --
+    `S-1-` and dash-separated decimal parts -- or it is refused."""
+    subject, _ = _cm_surface_arms()
+    if whose == "subject":
+        subject["subject"]["principal"]["sid"] = sid
+    else:
+        subject["separation_evidence"]["owner_principal"]["sid"] = sid
+    with pytest.raises(ProviderError, match="SID"):
+        confinement_probe_from_surface_record(subject, provider="codex")
+
+
+@pytest.mark.parametrize("sid", _BAD_SIDS)
+def test_a_control_arm_with_a_malformed_sid_is_refused(sid):
+    record = _cm_combined()
+    record["control_plane"]["control_record"]["subject"]["principal"]["sid"] = sid
+    with pytest.raises(ProviderError, match="SID"):
+        confinement_measurement_from_combined_record(record, provider="codex")
+
+
+@pytest.mark.parametrize("sid", ["", "S-1-5-x"])
+def test_the_combined_loader_binds_no_control_arm_to_a_malformed_owner_sid(sid):
+    record = _cm_combined()
+    evidence = record["control_plane"]["subject_record"]["separation_evidence"]
+    evidence["owner_principal"]["sid"] = sid
+    with pytest.raises(ProviderError, match="well-formed SID"):
+        confinement_measurement_from_combined_record(record, provider="codex")
+
+
+def _posix_subject(owner, summary):
+    subject, _ = _cm_surface_arms()
+    subject["subject"]["principal"].update(platform="linux", sid=None, uid=1000)
+    evidence = subject["separation_evidence"]
+    evidence["owner_principal"] = dict(owner, platform="linux")
+    evidence.update(zip(("owner_principal_read", "probe_principal_read",
+                         "principal_distinct"), summary))
+    return subject
+
+
+def test_an_owner_read_with_no_identity_is_refused():
+    """An owner `read` naming neither a SID nor a uid is a read of nothing;
+    stated as unread in the summary it would otherwise pass as `unknown`."""
+    subject = _posix_subject({"read": True, "sid": None, "uid": None}, (False, True, None))
+    with pytest.raises(ProviderError, match="no identity"):
+        confinement_probe_from_surface_record(subject, provider="codex")
+
+
+@pytest.mark.parametrize("uid", ["", "1000", -1, True, 1.0])
+@pytest.mark.parametrize("whose", ["subject", "owner"])
+def test_a_malformed_uid_is_not_a_read_principal(whose, uid):
+    subject = _posix_subject({"read": True, "sid": None, "uid": 1001}, (True, True, True))
+    if whose == "subject":
+        subject["subject"]["principal"]["uid"] = uid
+    else:
+        subject["separation_evidence"]["owner_principal"]["uid"] = uid
+    with pytest.raises(ProviderError, match="not a uid"):
+        confinement_probe_from_surface_record(subject, provider="codex")
+
