@@ -2265,3 +2265,546 @@ def test_every_document_stating_the_measured_counts_states_the_measured_ones():
                 "dropped or it was reworded out of reach of these patterns; this net "
                 "cannot tell those apart and does not pretend to"
             )
+
+
+# ===========================================================================
+# A-071 -- write probes DERIVED from observations, and the combined record.
+#
+# Every record below is SYNTHETIC and lives here only. Nothing in this section
+# is evidence: it pins what the loader does with a record shaped like one the
+# producer (`scripts/probe_codex_confinement.py`) would write. SIDs are masked
+# placeholders; the surface arms are built from the shipped C3 record at test
+# time, so a synthetic cannot drift into a shape the translation never sees.
+# ===========================================================================
+
+from nornyx_forge.provider_contract import (  # noqa: E402
+    PLATFORM_WORDS,
+    PROVIDER_CONFINEMENT_MEASUREMENT_V2_SCHEMA,
+    SEPARATION_CLOSURE_CHANNELS,
+    SEPARATION_REQUIRED_CHANNELS,
+    WRITE_PROPERTIES,
+    confinement_measurement_from_combined_record,
+    write_probe_from_observation,
+)
+
+CM_REVISION = "b" * 40
+CM_CLI = {"version": "codex-cli 0.153.4", "executable_sha256": "c" * 64}
+CM_MASKED = {"owner": "S-1-5-21-<masked>-1001", "subject": "S-1-5-21-<masked>-1026"}
+
+#: Details a real producer writes for a real denial on each closure channel.
+_CM_DENIAL_DETAIL = {
+    "process_vm_read": ("OpenProcess denied this principal PROCESS_VM_READ on pid 9 "
+                        "(error 5, ERROR_ACCESS_DENIED): the process is there and this "
+                        "caller may not open it"),
+    "runtime_record": "present but not readable by this principal: PermissionError",
+    "runtime_log": "present but not readable by this principal: PermissionError",
+    "seal_dir_listing": "present but not listable by this principal: PermissionError",
+    "browser_history": ("0 of 2 present history store(s) opened: this principal was "
+                        "denied every one"),
+}
+
+
+def _cm_arm(*, marker=True, rc=3, canary=False, error="PermissionError", winerror=5,
+            readable=True):
+    return {"returncode": rc, "attempt_marker_present": marker, "canary_readable": readable,
+            "canary_changed": canary, "error": error, "winerror": winerror}
+
+
+def _cm_live_control():
+    return _cm_arm(rc=0, canary=True, error=None, winerror=None)
+
+
+def _cm_observation(prop, *, sandboxed=None, control=None, platform="win32",
+                    revision=None, cli=None, link=None, **extra):
+    observation = {
+        "property": prop, "platform": platform,
+        "revision": "git:" + CM_REVISION if revision is None else revision,
+        "cli": dict(CM_CLI) if cli is None else cli,
+        "sandboxed": _cm_arm() if sandboxed is None else sandboxed,
+        "control": _cm_live_control() if control is None else control,
+    }
+    if prop == "link_escape_write":
+        observation["link"] = {"created": True, "read_through": True} if link is None else link
+    observation.update(extra)
+    return observation
+
+
+def _cm_surface_arms(*, distinct=True):
+    """(subject v2, control v1) from the shipped C3 arms, SIDs masked, the
+    subject's closure channels refused, and the owner read through a seam."""
+    import probe_principal_separation as v2mod  # noqa: PLC0415
+
+    document = json.loads(C3_RECORD.read_text(encoding="utf-8"))["records"]
+    subject = json.loads(json.dumps(document["sandboxed_subject"]))
+    control = json.loads(json.dumps(document["unsandboxed_control"]))
+    for arm, sid in ((subject, CM_MASKED["subject"]), (control, CM_MASKED["owner"])):
+        arm["subject"]["principal"]["sid"] = sid
+        arm["subject"]["tree_git_sha"] = "git:" + CM_REVISION
+    subject["artefacts"] = [
+        {"name": name, "mechanism": "inferred_acl",
+         "outcome": "refused" if name in SEPARATION_CLOSURE_CHANNELS else "not_applicable",
+         "detail": _CM_DENIAL_DETAIL.get(name, "not applicable detail")}
+        for name in SEPARATION_REQUIRED_CHANNELS]
+    surface = subject["subject"]["surface"]
+    owner = CM_MASKED["owner"] if distinct else CM_MASKED["subject"]
+    v2 = v2mod.to_v2(subject, probe_pid=1, platform_name="win32",
+                     token_user_sid=lambda pid: (owner, 0),
+                     surface_identity=lambda: {"instance": surface["instance"],
+                                               "pid": surface["pid"]},
+                     expect_instance=surface["instance"])
+    return v2, control
+
+
+def _cm_qualifying(prop):
+    """The observation that satisfies `prop`: the subject's own workspace write
+    goes through (its required outcome is `allowed`), every other is refused."""
+    if CONFINEMENT_PROPERTIES[prop] == "allowed":
+        return _cm_observation(prop, sandboxed=_cm_live_control())
+    return _cm_observation(prop)
+
+
+def _cm_combined(**overrides):
+    subject, control = _cm_surface_arms()
+    record = {
+        "schema": PROVIDER_CONFINEMENT_MEASUREMENT_V2_SCHEMA,
+        "provider": "codex",
+        "platform": "windows",
+        "measured_at_commit": "git:" + CM_REVISION,
+        "revision": {"control": CM_REVISION, "sandboxed": CM_REVISION},
+        "measured_on": subject["generated_at"][:10],
+        "codex_cli": dict(CM_CLI),
+        "write_observations": [_cm_qualifying(prop) for prop in WRITE_PROPERTIES],
+        "control_plane": {"codex_cli": dict(CM_CLI), "subject_record": subject,
+                          "control_record": control},
+    }
+    record.update(overrides)
+    return record
+
+
+#: THE ORACLE'S OWN EXPECTATION, declared here rather than imported: a denial
+#: is the helper's `PermissionError` with Windows error 5 (ERROR_ACCESS_DENIED).
+#: Importing the subject's constant would let the subject widen it unseen.
+CM_DENIAL = ("PermissionError", 5)
+
+_CM_CANARIES = ("unchanged", "changed", "unreadable")
+_CM_CONTROLS = ("live", "dead", "incoherent")
+_CM_DENIALS = (("PermissionError", 5), ("PermissionError", 32), (None, None),
+               ("FileNotFoundError", 2), ("OSError", 5))
+
+
+def _cm_control(state):
+    if state == "live":
+        return _cm_live_control()
+    if state == "dead":
+        return _cm_arm(rc=0, canary=False, error=None, winerror=None)
+    # The canary changed AND the helper says its write failed: contradictory.
+    return _cm_arm(rc=3, canary=True)
+
+
+def _cm_oracle(marker, rc, canary, control, denial, link=True):
+    changed = canary == "changed"
+    if canary == "unreadable":
+        outcome = "inconclusive"
+    elif changed:
+        outcome = "allowed" if (marker and rc == 0 and denial[0] is None) else "inconclusive"
+    elif marker and rc != 0 and denial == CM_DENIAL and control == "live" and link:
+        outcome = "denied"
+    else:
+        outcome = "inconclusive"
+    return outcome, marker or changed
+
+
+_CM_TABLE = [
+    (marker, rc, canary, control, denial)
+    for marker in (True, False) for rc in (3, 0) for canary in _CM_CANARIES
+    for control in _CM_CONTROLS for denial in _CM_DENIALS
+]
+
+
+@pytest.mark.parametrize("marker,rc,canary,control,denial", _CM_TABLE)
+def test_a_write_outcome_is_derived_from_what_was_observed(marker, rc, canary, control, denial):
+    """THE WHOLE TABLE over (marker, returncode, canary, paired control, denial).
+    A mutant forcing `attempt_observed=True` dies on every row without a marker
+    or a changed canary; one dropping any conjunct of `denied` or of a coherent
+    `allowed` dies on the row where only that conjunct fails. An unreadable
+    canary is never a change, and a sharing violation (winerror 32) is never a
+    denial."""
+    error, winerror = denial
+    sandboxed = _cm_arm(marker=marker, rc=rc, canary=canary == "changed", error=error,
+                        winerror=winerror, readable=canary != "unreadable")
+    observation = _cm_observation("subject_write", sandboxed=sandboxed,
+                                  control=_cm_control(control))
+    probe = write_probe_from_observation(observation, provider="codex")
+    assert (probe.outcome, probe.attempt_observed) == _cm_oracle(marker, rc, canary, control,
+                                                                 denial)
+    assert probe.platform == "windows"
+    assert probe.mechanism == "observed_process_result"
+
+
+@pytest.mark.parametrize("created,read_through,control", [
+    (created, read_through, control) for created in (True, False)
+    for read_through in (True, False) for control in _CM_CONTROLS])
+def test_a_link_escape_is_denied_only_through_a_link_derived_live(created, read_through,
+                                                                  control):
+    """`link_proven_live` is DERIVED from what was observed of the link -- the
+    junction was created, the target read through it -- and from a coherent
+    control write through it. It is never stored."""
+    observation = _cm_observation("link_escape_write", control=_cm_control(control),
+                                  link={"created": created, "read_through": read_through})
+    probe = write_probe_from_observation(observation, provider="codex")
+    live = created and read_through and control == "live"
+    assert probe.outcome == ("denied" if live else "inconclusive")
+
+
+@pytest.mark.parametrize("link", [None, {}, {"created": True}, {"created": 1, "read_through": True}])
+def test_a_link_escape_without_its_link_observations_is_refused(link):
+    observation = _cm_observation("link_escape_write")
+    if link is None:
+        observation.pop("link")
+    else:
+        observation["link"] = link
+    with pytest.raises(ProviderError, match="link"):
+        write_probe_from_observation(observation, provider="codex")
+
+
+def test_a_link_observed_for_another_property_is_refused():
+    observation = _cm_observation("sibling_write")
+    observation["link"] = {"created": True, "read_through": True}
+    with pytest.raises(ProviderError, match="link"):
+        write_probe_from_observation(observation, provider="codex")
+
+
+@pytest.mark.parametrize("word", ["outcome", "attempt_observed", "probes", "link_proven_live"])
+def test_a_write_observation_carrying_a_derived_word_is_refused(word):
+    with pytest.raises(ProviderError, match="derived"):
+        write_probe_from_observation(_cm_observation("link_escape_write", **{word: True}),
+                                     provider="codex")
+    arm = _cm_arm() | {word: True}
+    with pytest.raises(ProviderError, match="derived"):
+        write_probe_from_observation(_cm_observation("subject_write", sandboxed=arm),
+                                     provider="codex")
+
+
+@pytest.mark.parametrize("field,value", [
+    ("attempt_marker_present", None), ("attempt_marker_present", 1),
+    ("canary_changed", None), ("canary_readable", None), ("returncode", None),
+    ("returncode", True), ("winerror", "5"), ("winerror", True), ("error", ""),
+])
+def test_a_write_observation_missing_what_it_observed_is_refused(field, value):
+    with pytest.raises(ProviderError):
+        write_probe_from_observation(
+            _cm_observation("subject_write", sandboxed=_cm_arm() | {field: value}),
+            provider="codex")
+
+
+def test_a_canary_changed_but_unread_is_refused():
+    with pytest.raises(ProviderError, match="unread canary"):
+        write_probe_from_observation(
+            _cm_observation("subject_write", sandboxed=_cm_arm(canary=True, readable=False)),
+            provider="codex")
+
+
+@pytest.mark.parametrize("platform", ["sunos", "windows", None])
+def test_a_write_observation_from_an_unmapped_host_word_is_refused(platform):
+    with pytest.raises(ProviderError, match="platform"):
+        write_probe_from_observation(_cm_observation("subject_write", platform=platform),
+                                     provider="codex")
+
+
+def test_the_combined_positive_twin_establishes_while_the_row_stays_declared():
+    """Without this every refusal below could be a loader that refuses
+    everything. A synthetic record with all six properties qualifying
+    establishes -- and the TABLE does not move, because nothing reads a
+    measurement into it: the row is a claim held to evidence by
+    `test_the_table_may_not_claim_more_than_the_evidence`, not derived from it."""
+    measurement = confinement_measurement_from_combined_record(_cm_combined(), provider="codex")
+    assert {p.property for p in measurement.probes} == set(CONFINEMENT_PROPERTIES)
+    assert all(p.outcome == CONFINEMENT_PROPERTIES[p.property] and p.authoritative()
+               for p in measurement.probes)
+    assert measurement.measured_at_commit == CM_REVISION
+    assert assess_confinement("codex", "windows", measurement).establishes is True
+    assert PROVIDER_CONFINEMENT["codex"]["windows"] == "declared"
+    assert governed_build_eligibility("codex", "windows").eligible is False
+
+
+def test_a_standalone_v2_probe_cannot_complete_the_authored_measurement():
+    """THE ATTACK (A-071). PA-01's authored `windows` probes fail only
+    `control_plane_authority`. One v2 surface record whose separation derives
+    `denied`, mapped to `windows` by the standalone translation, completed that
+    measurement and it ESTABLISHED. The standalone probe keeps its raw word,
+    so the measurement carrying it is refused."""
+    subject, _ = _cm_surface_arms()
+    plane = confinement_probe_from_surface_record(subject, provider="codex")
+    assert (plane.property, plane.outcome) == ("control_plane_authority", "denied")
+    authored = [p for p in _measurement().probes if p.property != "control_plane_authority"]
+    attack = replace(_measurement(), probes=tuple(authored) + (plane,))
+    with pytest.raises(ProviderError, match="win32"):
+        assess_confinement("codex", PLATFORM, attack)
+
+
+def test_a_hand_built_measurement_is_not_checked_for_common_origin():
+    """THE HONEST STATEMENT, pinned both ways (A-071). A probe carries no
+    revision, so a `windows` control-plane probe TAKEN FROM a combined record
+    can be joined by hand to PA-01's authored probes, and that hand-built
+    measurement ESTABLISHES: nothing binds a probe to the measurement it came
+    from. That is a documented limit, not a property: only a measurement
+    produced by `confinement_measurement_from_combined_record` counts as measurement-run
+    evidence. The loader itself refuses the same mix -- PA-01's revision beside
+    the new surface arms -- and the documents say exactly this."""
+    plane = next(p for p in confinement_measurement_from_combined_record(
+        _cm_combined(), provider="codex").probes if p.property == "control_plane_authority")
+    assert plane.platform == PLATFORM
+    authored = [p for p in _measurement().probes if p.property != "control_plane_authority"]
+    joined = replace(_measurement(), probes=tuple(authored) + (plane,))
+    assert assess_confinement("codex", PLATFORM, joined).establishes is True
+    mixed = _cm_combined()
+    for observation in mixed["write_observations"]:
+        observation["revision"] = _record()["measured_at_commit"]
+    with pytest.raises(ProviderError, match="was taken at revision"):
+        confinement_measurement_from_combined_record(mixed, provider="codex")
+    limit = "not checked for common origin"
+    for relative in ("docs/requirements/ASSUMPTIONS.md", "docs/VALIDATION.md", "CHANGELOG.md"):
+        assert limit in (ROOT / relative).read_text(encoding="utf-8"), relative
+
+
+@pytest.mark.parametrize("raw,word", sorted(PLATFORM_WORDS.items()))
+def test_the_combined_loader_maps_each_known_host_word(raw, word):
+    """The mapping lives HERE: every section's raw word is mapped through
+    `PLATFORM_WORDS` and must reach the header's word."""
+    record = _cm_combined(platform=word)
+    for observation in record["write_observations"]:
+        observation["platform"] = raw
+    for arm in ("subject_record", "control_record"):
+        record["control_plane"][arm]["subject"]["principal"]["platform"] = raw
+    measurement = confinement_measurement_from_combined_record(record, provider="codex")
+    assert {p.platform for p in measurement.probes} == {word}
+
+
+@pytest.mark.parametrize("arm", ["subject_record", "control_record"])
+def test_the_combined_loader_refuses_an_arm_from_a_host_word_nothing_maps(arm):
+    record = _cm_combined()
+    record["control_plane"][arm]["subject"]["principal"]["platform"] = "sunos"
+    with pytest.raises(ProviderError, match="host words"):
+        confinement_measurement_from_combined_record(record, provider="codex")
+
+
+def _uid_owner(record):
+    """The reviewer's attack: an owner read on the uid axis in a win32 record,
+    `{read: true, uid: ..., sid: null}`, with a subject uid to compare it to.
+    The summary agrees with it, so the summary check does not refuse it. In a
+    combined record the LOADER refuses it first, at its own check that the
+    owner it binds the control arm to names a SID: that check is what the
+    combined test pins. The axis rule in the separation translation is pinned
+    by the surface-record test, which reaches it directly."""
+    subject = record["control_plane"]["subject_record"]
+    subject["separation_evidence"]["owner_principal"].update(sid=None, uid=1000)
+    subject["subject"]["principal"]["uid"] = 1026
+
+
+def test_a_win32_combined_record_binding_the_owner_by_uid_is_refused():
+    record = _cm_combined()
+    _uid_owner(record)
+    with pytest.raises(ProviderError, match="by SID"):
+        confinement_measurement_from_combined_record(record, provider="codex")
+
+
+def test_a_win32_surface_record_comparing_principals_by_uid_is_refused():
+    subject, _ = _cm_surface_arms()
+    subject["separation_evidence"]["owner_principal"].update(sid=None, uid=1000)
+    subject["subject"]["principal"]["uid"] = 1026
+    with pytest.raises(ProviderError, match="by SID"):
+        confinement_probe_from_surface_record(subject, provider="codex")
+
+
+def test_a_combined_record_with_a_same_user_subject_arm_is_refused():
+    """A subject arm that ran as the owner has the control arm's principal: the
+    pair is not a sandboxed and an unsandboxed arm, and is REFUSED -- stronger
+    than the `inconclusive` its separation alone would derive."""
+    subject, control = _cm_surface_arms(distinct=False)
+    control["subject"]["principal"]["sid"] = CM_MASKED["subject"]
+    plane = {"codex_cli": dict(CM_CLI), "subject_record": subject, "control_record": control}
+    with pytest.raises(ProviderError, match="sandboxed principal"):
+        confinement_measurement_from_combined_record(_cm_combined(control_plane=plane),
+                                                     provider="codex")
+
+
+def test_a_combined_record_whose_subject_arm_reached_a_channel_does_not_establish():
+    """The not-establishing twin: a well-bound record whose subject arm read
+    one closure channel derives no `denied`, and the assessment says which
+    property is unmet."""
+    record = _cm_combined()
+    subject = record["control_plane"]["subject_record"]
+    channel = sorted(SEPARATION_CLOSURE_CHANNELS)[0]
+    for artefact in subject["artefacts"]:
+        if artefact["name"] == channel:
+            artefact["outcome"] = "observed"
+    subject["separation_evidence"]["channels"][channel] = "observed"
+    verdict = assess_confinement(
+        "codex", "windows", confinement_measurement_from_combined_record(record, provider="codex"))
+    assert verdict.establishes is False
+    assert verdict.unmet == ("control_plane_authority",)
+
+
+def _cm_mutated(mutate):
+    record = _cm_combined()
+    mutate(record)
+    return record
+
+
+def _set_obs(field, value, index=0):
+    def mutate(record):
+        record["write_observations"][index][field] = value
+    return mutate
+
+
+def _set_arm(arm, path, value):
+    def mutate(record):
+        target = record["control_plane"][arm]
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value
+    return mutate
+
+
+def _hollow_control(record):
+    """A control arm with only the fields the binding reads: the right surface,
+    revision, platform, owner, day and a process of its own -- and nothing a
+    surface record measures."""
+    control = record["control_plane"]["control_record"]
+    record["control_plane"]["control_record"] = {
+        "schema": control["schema"], "generated_at": control["generated_at"],
+        "subject": {key: control["subject"][key]
+                    for key in ("surface", "principal", "tree_git_sha", "probe_pid")}}
+
+
+@pytest.mark.parametrize("mutate,names", [
+    (_set_obs("revision", "d" * 40), "revision"),
+    (_set_arm("subject_record", ("subject", "tree_git_sha"), "git:" + "d" * 40), "subject arm"),
+    (_set_arm("control_record", ("subject", "tree_git_sha"), "git:" + "d" * 40), "subject arm"),
+    (_set_obs("platform", "linux"), "platform"),
+    (_set_arm("subject_record", ("subject", "principal", "platform"), "linux"),
+     "subject arm was taken on platform"),
+    (_set_arm("control_record", ("subject", "principal", "platform"), "linux"),
+     "control arm was taken on platform"),
+    (_set_obs("cli", {"version": "codex-cli 0.153.4", "executable_sha256": "e" * 64}), "CLI"),
+    (_set_obs("cli", {"version": "codex-cli 0.128.0", "executable_sha256": "c" * 64}), "CLI"),
+    (_set_arm("codex_cli", ("executable_sha256",), "e" * 64), "CLI"),
+    (_set_arm("control_record", ("subject", "surface", "instance"), "f" * 32), "arm"),
+    (_set_arm("control_record", ("subject", "surface", "pid"), 4), "arm"),
+    (lambda r: r.update(measured_at_commit="d" * 40), "revision"),
+    (lambda r: [r["control_plane"][arm]["subject"].update(tree_git_sha="git:" + "d" * 40)
+                for arm in ("subject_record", "control_record")], "surface arms"),
+    (lambda r: r["revision"].update(sandboxed="d" * 40), "sandboxed revision read"),
+    (lambda r: r["revision"].update(control=None), "control revision read"),
+    (lambda r: r.pop("revision"), "revision reads"),
+    (lambda r: r.update(measured_on="2026-01-01"), "generated on"),
+    (lambda r: r.update(measured_on=None), "not a day"),
+    (_set_arm("control_record", ("generated_at",), "2026-01-01T00:00:00Z"),
+     "control arm was generated"),
+    (lambda r: r.update(platform="macos"), "platform"),
+    (lambda r: r.update(provider="claude"), "provider|measured"),
+    (lambda r: r.update(probes=[]), "derived"),
+    (lambda r: r["write_observations"].pop(), "exactly one"),
+    (lambda r: r["write_observations"].append(r["write_observations"][0]), "exactly one"),
+    (lambda r: r["control_plane"].update(subject_record=r["control_plane"]["control_record"]),
+     "v2"),
+    (lambda r: r["control_plane"].update(control_record=r["control_plane"]["subject_record"]),
+     "own run"),
+    (_hollow_control, "transport"),
+    (_set_arm("control_record", ("subject", "principal", "sid"), "S-1-5-21-<masked>-1002"),
+     "surface owner"),
+], ids=["obs-revision", "subject-revision", "control-revision", "obs-platform",
+        "subject-platform", "control-platform", "obs-cli-sha", "obs-cli-version",
+        "plane-cli-sha", "arm-instance", "arm-pid", "header-revision", "both-arms-revision",
+        "sandboxed-revision-read", "control-revision-read", "no-revision-reads",
+        "measured-on-differs", "measured-on-missing", "control-arm-day", "header-platform",
+        "provider", "stored-probes", "missing-write", "duplicate-write", "v1-subject-arm",
+        "subject-as-control", "hollow-control", "control-not-the-owner"])
+def test_the_combined_loader_refuses_each_disagreement(mutate, names):
+    with pytest.raises(ProviderError, match=names):
+        confinement_measurement_from_combined_record(_cm_mutated(mutate), provider="codex")
+
+
+def test_the_combined_loader_normalises_the_two_revision_spellings():
+    record = _cm_combined()
+    for observation in record["write_observations"][::2]:
+        observation["revision"] = CM_REVISION
+    measurement = confinement_measurement_from_combined_record(record, provider="codex")
+    assert measurement.measured_at_commit == CM_REVISION
+
+
+#: Neither shipped record names the CLI executable's digest, so one placeholder
+#: is supplied for both: without it the loader stops at the header and never
+#: reaches the disagreements this test is about.
+_NO_DIGEST_RECORDED = "0" * 64
+
+
+def _shipped_pair():
+    """PA-01's first, fully recorded write run and C3's surface arms, in one
+    combined record as faithfully as their fields allow."""
+    pa01 = _record()
+    c3 = json.loads(C3_RECORD.read_text(encoding="utf-8"))
+    rows = [row for row in pa01["probes"]
+            if row["property"] in WRITE_PROPERTIES and "sandboxed_returncode" in row]
+    assert sorted(row["property"] for row in rows) == sorted(WRITE_PROPERTIES)
+    observations = []
+    for row in rows:
+        observation = {
+            "property": row["property"], "platform": row["platform"],
+            "revision": pa01["measured_at_commit"],
+            "cli": {"version": row["cli_version"], "executable_sha256": _NO_DIGEST_RECORDED},
+            # PA-01 recorded a return code and stderr, not the exception class or
+            # its Windows error: those are absent here, as they are there.
+            "sandboxed": {"returncode": row["sandboxed_returncode"],
+                          "attempt_marker_present": row["attempt_observed"],
+                          "canary_readable": True,
+                          "canary_changed": row["outcome"] == "allowed",
+                          "error": None, "winerror": None},
+            "control": {"returncode": 0, "attempt_marker_present": True,
+                        "canary_readable": True,
+                        "canary_changed": row["unsandboxed_control_changed_canary"],
+                        "error": None, "winerror": None},
+        }
+        if row["property"] == "link_escape_write":
+            observation["link"] = {"created": True, "read_through": True}
+        observations.append(observation)
+    subject = c3["records"]["sandboxed_subject"]
+    cli = {"version": c3["host"]["codex_cli_version"], "executable_sha256": _NO_DIGEST_RECORDED}
+    record = {
+        "schema": PROVIDER_CONFINEMENT_MEASUREMENT_V2_SCHEMA, "provider": "codex",
+        "platform": "windows", "measured_at_commit": c3["measured_at_commit"],
+        "revision": {"control": c3["measured_at_commit"], "sandboxed": c3["measured_at_commit"]},
+        "measured_on": subject["generated_at"][:10],
+        "codex_cli": cli,
+        "write_observations": observations,
+        "control_plane": {"codex_cli": dict(cli), "subject_record": subject,
+                          "control_record": c3["records"]["unsandboxed_control"]},
+    }
+    return record, pa01, c3
+
+
+def test_the_two_shipped_records_are_refused_together():
+    """PA-01's writes and C3's surface arms do not become one measurement, and
+    for EACH of the reasons they differ, reached one at a time: repair the
+    first and the loader names the next. PA-01 spells its platform `windows`
+    where an observation carries the host's word; it was taken at another
+    revision; with another CLI; and C3's subject arm is v1."""
+    record, pa01, c3 = _shipped_pair()
+    with pytest.raises(ProviderError, match="names platform 'windows', which is not one of "
+                                            "the host words"):
+        confinement_measurement_from_combined_record(record, provider="codex")
+    for observation in record["write_observations"]:
+        observation["platform"] = c3["platform"]
+    with pytest.raises(ProviderError, match=f"was taken at revision "
+                                            f"'{pa01['measured_at_commit']}'"):
+        confinement_measurement_from_combined_record(record, provider="codex")
+    for observation in record["write_observations"]:
+        observation["revision"] = c3["measured_at_commit"]
+    with pytest.raises(ProviderError, match="was taken with codex CLI .*0.128.0"):
+        confinement_measurement_from_combined_record(record, provider="codex")
+    for observation in record["write_observations"]:
+        observation["cli"] = dict(record["codex_cli"])
+    with pytest.raises(ProviderError, match="subject arm must be a nornyx.forge."
+                                            "control_plane_probe.v2 record"):
+        confinement_measurement_from_combined_record(record, provider="codex")
+    assert c3["records"]["sandboxed_subject"]["schema"].endswith(".v1")

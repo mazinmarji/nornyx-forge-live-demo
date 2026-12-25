@@ -560,14 +560,20 @@ jobs:
       # disposable runner, and the test measures where a command that loads
       # user32 and ole32 can run. No model is reached. Its four Windows tests
       # are declared skips off this job; nothing in it skips here.
+      # tests/test_principal_separation_v2.py joins for A-071: the surface
+      # owner's principal is read through this host's own process token
+      # (OpenProcess, OpenProcessToken, GetTokenInformation), and one test
+      # reads a sibling process this job starts as its own user and compares
+      # the SID with `whoami /user`. That test is a declared skip off Windows;
+      # nothing in it skips here.
       - name: Fetch the pinned public Codex package, with no credential
         run: python -m tests.codex_package "$RUNNER_TEMP/codex-package"
-      - name: Windows runtime, bundle builder, launch, provider, control-plane, simulated-journey, provider-gate, capability-guard, gate-handoff, executor-observer, import-table, launch-plan, launch-platform and Codex-package tests, with no skips
+      - name: Windows runtime, bundle builder, launch, provider, control-plane, simulated-journey, provider-gate, capability-guard, gate-handoff, executor-observer, import-table, launch-plan, launch-platform, Codex-package and principal-separation tests, with no skips
         env:
           NORNYX_FORGE_TEMPORARY_ACCOUNT_TESTS: "1"
           NORNYX_FORGE_CODEX_PACKAGE: ${{ runner.temp }}/codex-package
         run: |
-          python -m pytest tests/test_windows_host_runtime.py tests/test_windows_runtime.py tests/test_windows_bundle.py tests/test_onboarding_launch.py tests/test_provider_execution.py tests/test_control_plane_authority.py tests/test_standing_obligations_windows.py tests/test_simulated_journey.py tests/test_provider_gate.py tests/test_capability_guard.py tests/test_gate_handoff.py tests/test_executor_observer.py tests/test_pe_imports.py tests/test_executor_launch.py tests/test_executor_windows_launch.py tests/test_executor_codex_windows.py -q -rs --junitxml=windows.xml
+          python -m pytest tests/test_windows_host_runtime.py tests/test_windows_runtime.py tests/test_windows_bundle.py tests/test_onboarding_launch.py tests/test_provider_execution.py tests/test_control_plane_authority.py tests/test_standing_obligations_windows.py tests/test_simulated_journey.py tests/test_provider_gate.py tests/test_capability_guard.py tests/test_gate_handoff.py tests/test_executor_observer.py tests/test_pe_imports.py tests/test_executor_launch.py tests/test_executor_windows_launch.py tests/test_executor_codex_windows.py tests/test_principal_separation_v2.py -q -rs --junitxml=windows.xml
           python - <<'PY'
           import sys, xml.etree.ElementTree as ET
           cases = list(ET.parse("windows.xml").getroot().iter("testcase"))
@@ -578,13 +584,13 @@ jobs:
               for name in skipped:
                   print(f"  {name}")
               sys.exit(1)
-          if len(cases) < 1041:
-              print("the windows job collected fewer than 1041 tests. Its sixteen modules "
-                    "carry 1047 here (7/10/14/15/19/23/34/46/54/61/73/87/97/97/98/312), so this floor is 1047 - 7 + 1, "
+          if len(cases) < 1189:
+              print("the windows job collected fewer than 1189 tests. Its seventeen modules "
+                    "carry 1195 here (7/10/14/15/19/23/34/46/54/61/73/87/97/97/98/148/312), so this floor is 1195 - 7 + 1, "
                     "one above what is left when the SMALLEST module -- 7 tests, "
                     "tests/test_standing_obligations_windows.py -- stops running: below it, at "
                     "least one WHOLE module is no longer running in this job. The old "
-                    "floor of 60 is clear of any FIVE of these sixteen -- the five smallest "
+                    "floor of 60 is clear of any FIVE of these seventeen -- the five smallest "
                     "carry 65 -- so five whole modules could vanish beneath "
                     "it. These numbers are not maintained by hand: "
                     "test_the_windows_job_floor_is_the_arithmetic_it_states collects "

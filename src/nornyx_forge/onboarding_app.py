@@ -195,7 +195,7 @@ from .governance_rendering import RenderingError, verify_round_trip
 from .journey_receipt import measure_brd
 from .plain_reasons import eligibility_summary
 from .produced_app_handoff import ManifestIssue, issue_manifest
-from .provider_contract import GovernedEligibility, governed_build_eligibility
+from .provider_contract import PLATFORM_WORDS, GovernedEligibility, governed_build_eligibility
 from .source_provenance import provenance_report
 
 #: THE ONE PLACE THAT DECIDES WHICH PLATFORM WORD DESCRIBES THIS HOST.
@@ -211,11 +211,14 @@ from .source_provenance import provenance_report
 #: and the table. It is deliberately NOT `sys.platform`'s `win32`: the
 #: repository carries both spellings, and a test holds them apart so a decision
 #: cannot come to rest on whichever file was edited first.
-PLATFORM_WORDS: Mapping[str, str] = {
-    "win32": "windows",
-    "linux": "linux",
-    "darwin": "macos",
-}
+#:
+#: The MAPPING is `provider_contract.PLATFORM_WORDS`, imported above and named
+#: here so this module's readers find it where they always have. It moved into
+#: the contract (A-071) because the combined-measurement loader maps every
+#: section of a combined record through the same table -- a STANDALONE v2
+#: record's word is not mapped -- and one derivation in two places is the
+#: defect this comment exists to prevent. What stays here is the one read of
+#: THIS host's word, below.
 
 
 def served_platform() -> str:
