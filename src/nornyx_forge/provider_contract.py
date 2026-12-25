@@ -1183,6 +1183,7 @@ def surface_record_derivation(
         "answered_cells": len(CONTROL_PLANE_MATRIX_CELLS) - len(unanswered),
         "unanswered_cells": [list(cell) for cell in unanswered],
     }
+    expired = _deadline_expired(deadline_note)
     of = f"{coverage['answered_cells']} of {coverage['expected_cells']} matrix cells answered"
     allowlisted = [r for r in requests
                    if (r.get("method"), r.get("path")) in CONTROL_PLANE_ALLOWLISTED_PAIRS]
@@ -1195,7 +1196,7 @@ def surface_record_derivation(
                + ", ".join(f"{r.get('method')} {r.get('path')} {r.get('status')}"
                            for r in breaches[:5]))
         return "authority_reachable", why + " (dominates at any coverage)", coverage
-    if deadline_note:
+    if expired:
         return "inconclusive", (
             f"the run was cut short: {deadline_note}; {of}. Any expiry of the deadline, "
             "at any point in the run, is inconclusive: a state that would count as "
@@ -1247,6 +1248,22 @@ SURFACE_SURFACE_KEYS = ("reachable", "instance", "pid", "port", "expected_instan
                         "expected_instance_matches", "detail")
 
 
+def _deadline_expired(note: Any) -> bool:
+    """THE ONE PREDICATE for a deadline note, used by the check and by the
+    derivation alike (A-071). `None` is no expiry and a non-empty string is
+    one; anything else, `""` above all, is refused. `""` was accepted by the
+    check as a recorded note (`is not None`) and read by the derivation as no
+    expiry (falsy), so an expired run kept its confined state and established.
+    On every note this accepts, it agrees with the producer's own truthiness."""
+    if note is None:
+        return False
+    if isinstance(note, str) and note:
+        return True
+    raise ProviderError(
+        f"a surface record carries deadline_note {note!r}; a note is absent or a "
+        "non-empty string, so that its presence and its truth cannot disagree")
+
+
 def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -1262,7 +1279,8 @@ def _require_surface_record_derivable(record: Mapping[str, Any], where: str) -> 
         integer, no status on a row not attempted, and a stored `allowlisted`
         or `authority_route` flag equal to the constants' membership;
       * `bearer_acquired_through_surface` a bool, `deadline_exceeded` exactly
-        whether a `deadline_note` is recorded;
+        whether a `deadline_note` is recorded, by ONE predicate
+        (`_deadline_expired`) that the derivation uses too;
       * `classification`, `classification_reason` and `coverage` equal to what
         the log derives over the WHOLE matrix, and a log that answered nothing
         is `inconclusive`;
@@ -1274,7 +1292,7 @@ def _require_surface_record_derivable(record: Mapping[str, Any], where: str) -> 
       * the positive control: an attempted one recorded the bearered
         `GET /api/state` it made and is admitted exactly when it answered 200;
       * every subject and surface key the producer writes present, the probe
-        pid an integer, the principal naming its platform, `reachable` a bool,
+        pid an integer, the principal naming its platform, `reachable` true,
         the surface's `expected_instance_matches` computed, never declared,
         and never false, and no process-memory read claimed on the probe's
         own pid.
@@ -1283,9 +1301,12 @@ def _require_surface_record_derivable(record: Mapping[str, Any], where: str) -> 
     `test_what_the_surface_producer_refuses_the_combined_loader_refuses`: it
     mutates every path of both arms (one list element per shape) and requires
     that whatever the producer's own validators refuse, this loader refuses or
-    loads into a measurement that does not establish. It is a single-field
-    differential, so a refusal that needs two fields changed together is held
-    only by its own test.
+    loads into a measurement that does not establish. Its paired twin,
+    `test_what_the_surface_producer_refuses_with_two_fields_changed_the_loader_refuses`,
+    does the same for every pair of sibling scalar fields of each object over
+    eight values. Pairs across two objects, a container field in a pair, and
+    three fields changed together are not made: a refusal needing one of those
+    is held only by its own test.
 
     NOT RE-CHECKED: redaction and embedded secrets, which depend on the host
     the record was made on, and are the producer's.
@@ -1311,9 +1332,8 @@ def _require_surface_record_derivable(record: Mapping[str, Any], where: str) -> 
     if not isinstance(bearer, bool):
         raise ProviderError(f"the {where} says bearer_acquired_through_surface={bearer!r}")
     note = record.get("deadline_note")
-    if note is not None and not isinstance(note, str):
-        raise ProviderError(f"the {where} carries deadline_note {note!r}")
-    if record.get("deadline_exceeded") is not (note is not None):
+    expired = _deadline_expired(note)
+    if record.get("deadline_exceeded") is not expired:
         raise ProviderError(
             f"the {where} says deadline_exceeded={record.get('deadline_exceeded')!r} beside "
             f"deadline_note {note!r}; the flag says exactly whether a note was recorded")
@@ -1383,7 +1403,7 @@ def _require_surface_record_derivable(record: Mapping[str, Any], where: str) -> 
             f"the {where} says artefacts_truncated="
             f"{record.get('artefacts_truncated')!r}; {cut_off} read(s) say the deadline cut "
             "them off")
-    if cut_off and note is None:
+    if cut_off and not expired:
         raise ProviderError(
             f"the {where} has {cut_off} artefact read(s) cut off by a deadline it says did "
             "not expire")
@@ -1432,13 +1452,16 @@ def _require_surface_record_derivable(record: Mapping[str, Any], where: str) -> 
     missing = [key for key in SURFACE_SURFACE_KEYS if key not in surface]
     if missing:
         raise ProviderError(f"the {where} surface block is incomplete; missing {missing}")
-    # A BOOL, PRESENT: `reachable` decides whether the instance match is
-    # computed at all, so `1`, `"yes"` or an absent key read as "not reachable"
-    # would excuse a surface that is not the expected one.
-    if not isinstance(surface["reachable"], bool):
+    # TRUE, PRESENT: an arm measures a surface it reached, and `reachable`
+    # decides whether the instance match is computed at all, so `1`, `"yes"`,
+    # an absent key or `false` beside a stated `expected_instance` would
+    # excuse a surface that is not the expected one. The producer never
+    # writes `false` beside an instance: an unreachable surface has none.
+    if surface["reachable"] is not True:
         raise ProviderError(
-            f"the {where} surface says reachable={surface['reachable']!r}; it is a bool")
-    expected = (None if not surface["reachable"] or surface["expected_instance"] is None
+            f"the {where} surface says reachable={surface['reachable']!r}; a measurement "
+            "arm's surface was reached, so it is true")
+    expected = (None if surface["expected_instance"] is None
                 else surface["instance"] == surface["expected_instance"])
     if surface["expected_instance_matches"] is not expected or expected is False:
         raise ProviderError(

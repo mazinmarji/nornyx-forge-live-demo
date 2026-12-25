@@ -9713,10 +9713,20 @@ owner's principal could not be read, so no Windows record could derive
   sets it to each of eleven values or to another pid or instance field's
   value, and requires that every mutant the producer refuses is refused by
   the loader or does not establish -- one direction only, since the loader
-  may be stricter. It changes one field at a time, so a refusal that needs two
-  fields changed together (`reachable` beside a stated match) is held only by
-  its own test; and redaction and embedded secrets, which depend on the host
-  the record was made on, are not re-checked. The format is Codex's alone: a
+  may be stricter. A PAIRED walk,
+  `test_what_the_surface_producer_refuses_with_two_fields_changed_the_loader_refuses`,
+  does the same for every pair of sibling scalar fields of each object the
+  single walk reaches, over eight values (delete, None, True, False, "",
+  "mutant", 0, 1), skipping a pair one of whose edits changes nothing; it
+  found `deadline_note: ""` beside `deadline_exceeded: true`, accepted as an
+  expiry by the check and read as none by the derivation, which now share one
+  predicate. Pairs across two objects, a container field in a pair and three
+  fields changed together are not made, so a refusal needing one of those is
+  held only by its own test; a measurement arm's surface must be `reachable:
+  true`, which the producer's validator does not require but its producer
+  always writes for a surface that has an instance; and redaction and
+  embedded secrets, which depend on the host the record was made on, are not
+  re-checked. The format is Codex's alone: a
   provider other than codex is refused, and the header must name a codex-cli
   version string; it is not compared with what the CLI reports. And an identity is well
   formed or refused: a SID must be canonical -- `S-1-`, decimal parts with no

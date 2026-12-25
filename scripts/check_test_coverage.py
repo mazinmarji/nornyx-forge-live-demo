@@ -1392,11 +1392,11 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # time, and the positive twin that establishes while the row stays
     # `declared`, a hand-built measurement pinned as the limit it is, and the
     # uid axis refused in a win32 record. 362 at the merge candidate, then
-    # 469 and 497 after its review repairs: the combined loader re-deriving
-    # both surface arms, held to the producer's validators by a differential
-    # over every path, codex alone, and canonical identities. Floor at
-    # band(497) = 448.
-    "tests/test_codex_confinement_admission.py": 448,
+    # 469, 497 and 503 after its review repairs: the combined loader
+    # re-deriving both surface arms, held to the producer's validators by a
+    # differential over every path and over every pair of sibling scalar
+    # fields, codex alone, and canonical identities. Floor at band(503) = 453.
+    "tests/test_codex_confinement_admission.py": 453,
     # Tranche H, the Claude half of the same criterion: 26 collected at
     # introduction, floor at band(26) = 24 exactly, because the slack guard
     # requires every declared floor to BE the band of what its module collects.
@@ -3321,14 +3321,22 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # bands grant 783 -> 786. NO SKIP IS ADDED, and the windows-runtime job does
 # not run the module.
 #
+# ITS THIRD REVIEW REPAIR adds the paired walk, one deadline predicate and a
+# reachable measurement arm: tests/test_codex_confinement_admission.py
+# 497 -> 503, floor 448 -> 453. 8699 collect across 168 modules; the
+# module-floor sum rises by 5 to 7912 and the aggregate follows to 7920,
+# keeping the same 8 above it; band(n) 7824 -> 7830, the room below what
+# collects 778 -> 779, and the slack the bands grant 786 -> 787. NO SKIP IS
+# ADDED, and the windows-runtime job does not run the module.
+#
 # (rows below):
 #
-#     collected across tests/     8693   (168 modules)
-#     sum of the module floors    7907
-#     band(8693) = ceil(0.9*n)    7824
-#     MINIMUM_COLLECTED           7915
+#     collected across tests/     8699   (168 modules)
+#     sum of the module floors    7912
+#     band(8699) = ceil(0.9*n)    7830
+#     MINIMUM_COLLECTED           7920
 #     above the module sum          8
-#     below what collects         778
+#     below what collects         779
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3550,7 +3558,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 786 in total, and the aggregate refuses
+# per-module bands already grant 787 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3819,7 +3827,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7915
+MINIMUM_COLLECTED = 7920
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the

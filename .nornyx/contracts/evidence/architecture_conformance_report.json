@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-25T15:23:26Z",
-  "governed_input_digest": "sha256:8ea222eceeb04c9eee79251385f85a1f57ebdd584f999eebeea7b7059b8b9002",
+  "generated_at": "2026-12-25T21:15:19Z",
+  "governed_input_digest": "sha256:0670e171dd14b0fdf9d5287633ca49f74ba93c01023e75093649f0b63177347c",
   "producer": "scripts/check_architecture.py",
   "report": {
     "checks": [
@@ -156,5 +156,5 @@
     "violations": []
   },
   "schema": "nornyx.forge.architecture_report.v1",
-  "subject_revision": "git:e24aad083a2a9c37ac5b794a567cdd3cc32877b7"
+  "subject_revision": "git:f10ef5ef2697f7a6b47cbd38f0942dc0cf432029"
 }

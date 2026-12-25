@@ -88,6 +88,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import itertools
 import json
 import re
 import subprocess
@@ -3219,13 +3220,54 @@ def _mutants(arm, pools):
 
 
 def _mutated(arm, path, value):
+    return _edited(arm, ((path, value),))
+
+
+def _edited(arm, edits):
+    """A copy of `arm` with each (path, value) of `edits` applied in turn."""
     copy = json.loads(json.dumps(arm))
-    parent = _at(copy, path[:-1])
-    if value is _DELETE:
-        del parent[path[-1]]
-    else:
-        parent[path[-1]] = json.loads(json.dumps(value))
+    for path, value in edits:
+        parent = _at(copy, path[:-1])
+        if value is _DELETE:
+            del parent[path[-1]]
+        else:
+            parent[path[-1]] = json.loads(json.dumps(value))
     return copy
+
+
+#: The PAIRED walk's values: fewer than the single walk's, because they are
+#: crossed with each other.
+_PAIRED_VALUES = (_DELETE, None, True, False, "", "mutant", 0, 1)
+
+
+def _paired_mutants(arm, pools=None):
+    """Every PAIR of sibling scalar fields of every object the single walk
+    reaches (the arm itself included, one list element per shape), each set
+    to every combination of `_PAIRED_VALUES`. A refusal that needs two fields
+    changed together -- a deadline note beside its flag, `reachable` beside a
+    stated match -- is invisible to a walk that changes one."""
+    objects = [()] + [path for path in _paths(arm) if isinstance(_at(arm, path), dict)]
+    for where in objects:
+        node = _at(arm, where)
+        scalars = [key for key, value in node.items() if not isinstance(value, (dict, list))]
+        for first, second in itertools.combinations(scalars, 2):
+            for one in _PAIRED_VALUES:
+                if _same(node[first], one):
+                    continue
+                for other in _PAIRED_VALUES:
+                    # A pair one of whose edits changes nothing is a SINGLE
+                    # mutant, which the single walk already makes.
+                    if not _same(node[second], other):
+                        yield ((where + (first,), one), (where + (second,), other))
+
+
+def _same(current, value):
+    return value is not _DELETE and type(current) is type(value) and current == value
+
+
+def _single_mutants(arm, pools):
+    for path, value in _mutants(arm, pools):
+        yield ((path, value),)
 
 
 def _v1_view(subject):
@@ -3269,7 +3311,7 @@ def _loader_verdict(record):
     return "not established"
 
 
-def _differential(arm_name):
+def _differential(arm_name, generate=_single_mutants):
     record = _cm_combined()
     plane = record["control_plane"]
     pools = _swap_values([plane["subject_record"], plane["control_record"]])
@@ -3277,26 +3319,52 @@ def _differential(arm_name):
     v2 = arm_name == "subject_record"
     assert not _producer_refuses(arm, v2=v2), "the oracle refuses the unmutated arm"
     assert _loader_verdict(record) == "established"
-    made, refused_by_producer, missed = 0, 0, []
-    for path, value in _mutants(arm, pools):
+    # THE LOADER FIRST: a mutant it refuses, or loads into a measurement that
+    # does not establish, satisfies the rule whatever the producer says, so the
+    # oracle is asked only about the ones the loader would let establish.
+    # IN PLACE, and undone after each mutant: a copy of an arm of 133 request
+    # rows per mutant was most of the cost. The arm is compared with a copy
+    # taken before the walk at the end, so an edit left behind fails the test.
+    before = json.dumps(arm, sort_keys=True)
+    made, loader_passed, missed = 0, 0, []
+    for edits in generate(arm, pools):
         made += 1
-        mutant = _mutated(arm, path, value)
-        if not _producer_refuses(mutant, v2=v2):
-            continue
-        refused_by_producer += 1
-        verdict = _loader_verdict(dict(record, control_plane=dict(plane, **{arm_name: mutant})))
-        if verdict not in ("refused", "not established"):
-            missed.append((path, "<delete>" if value is _DELETE else value, verdict))
-    return made, refused_by_producer, missed
+        undo = []
+        for path, value in edits:
+            parent, key = _at(arm, path[:-1]), path[-1]
+            present = key in parent if isinstance(parent, dict) else True
+            undo.append((parent, key, present, parent[key] if present else None,
+                         value is _DELETE))
+            if value is _DELETE:
+                del parent[key]
+            else:
+                parent[key] = json.loads(json.dumps(value))
+        try:
+            verdict = _loader_verdict(record)
+            if verdict not in ("refused", "not established"):
+                loader_passed += 1
+                if _producer_refuses(arm, v2=v2):
+                    missed.append((tuple((path, "<delete>" if value is _DELETE else value)
+                                         for path, value in edits), verdict))
+        finally:
+            for parent, key, present, old, deleted in reversed(undo):
+                if isinstance(parent, list) and deleted:
+                    parent.insert(key, old)
+                elif present:
+                    parent[key] = old
+                else:
+                    parent.pop(key, None)
+    assert json.dumps(arm, sort_keys=True) == before
+    return made, loader_passed, missed
 
 
 @pytest.mark.parametrize("arm_name", ["subject_record", "control_record"])
 def test_what_the_surface_producer_refuses_the_combined_loader_refuses(arm_name):
-    made, refused, missed = _differential(arm_name)
-    assert made > 1000 and refused > 0
+    made, passed, missed = _differential(arm_name)
+    assert made > 1000 and passed > 0
     assert not missed, (
-        f"{len(missed)} of {refused} producer-refused mutants (of {made} made) were "
-        f"loaded and established, or crashed the loader: {missed[:25]}")
+        f"{len(missed)} mutants (of {made} made, {passed} the loader let establish) are "
+        f"refused by the producer, or crashed the loader: {missed[:25]}")
 
 
 def test_a_leading_zero_does_not_make_the_same_principal_distinct():
@@ -3367,4 +3435,51 @@ def test_the_reviewed_surface_gaps_are_refused(mutate, names):
     surface pid that is a bool in both arms."""
     with pytest.raises(ProviderError, match=names):
         confinement_measurement_from_combined_record(_cm_mutated(mutate), provider="codex")
+
+
+@pytest.mark.parametrize("arm_name", ["subject_record", "control_record"])
+def test_what_the_surface_producer_refuses_with_two_fields_changed_the_loader_refuses(
+        arm_name):
+    """THE PAIRED WALK (A-071). The single walk cannot see a refusal that needs
+    two fields changed together: `deadline_note: ""` beside
+    `deadline_exceeded: true` was accepted as an expiry by one check and read
+    as no expiry by the derivation, so an expired run kept its confined state
+    and ESTABLISHED, while the producer refuses it.
+
+    BOUNDED, and exactly so: every pair of sibling SCALAR fields of every
+    object the single walk reaches -- the arm itself and each nested mapping,
+    one list element per shape -- each set to every combination of
+    `_PAIRED_VALUES` (delete, None, True, False, "", "mutant", 0, 1). A pair
+    one of whose edits leaves its field as it was is a single mutant and is
+    skipped, because the single walk makes it. Pairs across two objects, a
+    container field paired with a scalar, and three fields changed together
+    are not made; a refusal needing one of those is held only by its own
+    test."""
+    made, passed, missed = _differential(arm_name, _paired_mutants)
+    assert made > 10000 and passed > 0
+    assert not missed, (
+        f"{len(missed)} paired mutants (of {made} made, {passed} the loader let "
+        f"establish) are refused by the producer: {missed[:25]}")
+
+
+@pytest.mark.parametrize("arm_name", ["subject_record", "control_record"])
+def test_an_empty_deadline_note_is_not_an_expiry_read_two_ways(arm_name):
+    """One predicate for the deadline, in the check and in the derivation."""
+    record = _cm_combined()
+    record["control_plane"][arm_name].update(deadline_note="", deadline_exceeded=True)
+    with pytest.raises(ProviderError, match="deadline_note"):
+        confinement_measurement_from_combined_record(record, provider="codex")
+
+
+@pytest.mark.parametrize("arm_name", ["subject_record", "control_record"])
+def test_a_measurement_arm_whose_surface_was_unreachable_is_refused(arm_name):
+    """An arm measures a surface it reached. `reachable: false` beside a stated
+    `expected_instance` and `expected_instance_matches: null` skipped the
+    instance check and ESTABLISHED; the producer never writes it, because an
+    unreachable surface has no instance."""
+    record = _cm_combined()
+    surface = record["control_plane"][arm_name]["subject"]["surface"]
+    surface.update(reachable=False, expected_instance_matches=None)
+    with pytest.raises(ProviderError, match="reachable"):
+        confinement_measurement_from_combined_record(record, provider="codex")
 

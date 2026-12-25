@@ -26,7 +26,9 @@
   re-derives each surface arm's classification, reason and coverage from its
   own log over the whole request matrix, and a differential test with the
   producer's validators as oracle requires it to refuse every single-field
-  mutant of either arm they refuse; it loads for codex alone, and
+  mutant, and every mutant of a pair of sibling scalar fields, of either arm
+  they refuse; a deadline note is read by one predicate, and a measurement
+  arm's surface must be reachable; it loads for codex alone, and
   the header must name a codex-cli version string, which is not compared with
   what the CLI reports; and an empty, malformed or non-canonical SID, or a
   malformed uid, is refused rather than read as a principal.
