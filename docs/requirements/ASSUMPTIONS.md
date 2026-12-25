@@ -9700,20 +9700,29 @@ owner's principal could not be read, so no Windows record could derive
 - The combined loader checks what the surface translation leaves to "the
   producer validated it", for BOTH arms, before translating either: a combined
   record reaches it without the surface producer's validator having run. Each
-  arm's classification and coverage are re-derived from its own request log
-  over the whole request matrix (a subject arm truncated to one row,
-  classification kept, used to establish), with the rows' stored flags, the
-  deadline bookkeeping, the artefact vocabulary and truncation count, the
-  positive control and the computed instance match. The matrix and the rule
-  are restated in the contract and held equal to the producer's by
+  arm's classification, its reason and its coverage are re-derived from its
+  own request log over the whole request matrix (a subject arm truncated to
+  one row, classification kept, used to establish), with the rest of what the
+  producer's validator refuses. The matrix, the rule and the sentences are
+  restated in the contract and held equal to the producer's by
   `test_the_loaders_restated_matrix_is_the_producers` and
-  `test_the_loaders_derivation_is_the_producers`; the prose of
-  `classification_reason` and `not_confinement_reason`, which no decision
-  reads, and redaction are not re-checked. The format is Codex's alone: a
-  provider other than codex is refused, and the CLI version the record names
-  must be the `codex-cli <version>` that CLI reports. And an identity is well
-  formed or refused: a SID must be `S-1-` with decimal parts (`""` used to
-  count as a read principal, because only `None` was excluded), a uid a
+  `test_the_loaders_derivation_is_the_producers`. What holds the loader to the
+  validator is a DIFFERENTIAL with the producer's own validators as oracle,
+  `test_what_the_surface_producer_refuses_the_combined_loader_refuses`: it
+  walks every path of each arm (one list element per shape), deletes it or
+  sets it to each of eleven values or to another pid or instance field's
+  value, and requires that every mutant the producer refuses is refused by
+  the loader or does not establish -- one direction only, since the loader
+  may be stricter. It changes one field at a time, so a refusal that needs two
+  fields changed together (`reachable` beside a stated match) is held only by
+  its own test; and redaction and embedded secrets, which depend on the host
+  the record was made on, are not re-checked. The format is Codex's alone: a
+  provider other than codex is refused, and the header must name a codex-cli
+  version string; it is not compared with what the CLI reports. And an identity is well
+  formed or refused: a SID must be canonical -- `S-1-`, decimal parts with no
+  leading zero and bounded lengths, ASCII -- (`""` used to count as a read
+  principal, because only `None` was excluded, and `...-01026` compared
+  distinct from the `...-1026` it names), a uid a
   non-negative integer, and an owner read must name one; the producer reads no
   principal from a malformed SID either.
 - `scripts/probe_principal_separation.py` reads the Windows owner through one

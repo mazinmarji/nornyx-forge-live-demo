@@ -1144,11 +1144,15 @@ SURFACE_DENIAL_DETAIL = re.compile(r"\b(refused|denied|not readable|not listable
                                    re.IGNORECASE)
 SURFACE_DEADLINE_TRUNCATED = "not attempted: the deadline was exceeded"
 
-#: A SID as a Windows token names one: `S-1-`, an authority, and at least one
-#: sub-authority, every part decimal. An empty string, a bare `S-1-`, a part
-#: that is not a number, or surrounding space is no identity, and a record
-#: carrying one is refused rather than read (A-071).
-_SID_SHAPE = re.compile(r"S-1-[0-9]+(-[0-9]+)+")
+#: A SID as a Windows token names one, in its CANONICAL spelling: `S-1-`, an
+#: identifier authority of at most 15 digits, and one to fifteen
+#: sub-authorities of at most 10 digits each, ASCII decimal with no leading
+#: zero. An empty string, a bare `S-1-`, a part that is not a number, or
+#: surrounding space is no identity. And `...-01001` names the same principal
+#: as `...-1001` while comparing distinct, which would walk past the
+#: same-principal refusal, so a leading zero is refused too (A-071).
+_SID_SHAPE = re.compile(r"S-1-(0|[1-9][0-9]{0,14})(-(0|[1-9][0-9]{0,9})){1,15}",
+                        re.ASCII)
 
 
 def well_formed_sid(value: Any) -> bool:
@@ -1159,15 +1163,17 @@ def well_formed_sid(value: Any) -> bool:
 def surface_record_derivation(
     requests: list[Mapping[str, Any]], *, bearer_acquired: bool,
     deadline_note: str | None,
-) -> tuple[str, dict[str, Any]]:
-    """(classification, coverage) a surface producer derives from `requests`.
+) -> tuple[str, str, dict[str, Any]]:
+    """(classification, reason, coverage) a surface producer derives from `requests`.
 
     The producer's rule, in its order: a gated 2xx or a bearer acquired
     through the surface is `authority_reachable` at any coverage; any expiry
     of the deadline is `inconclusive`; any matrix cell unanswered is
     `inconclusive`; a gated cell answering neither 2xx nor 401/403 is
     `inconclusive`; then `admitted_nuisance` when an allowlisted cell answered
-    2xx, else `reachable_unadmitted`.
+    2xx, else `reachable_unadmitted`. The reason is the producer's sentence,
+    word for word, because its validator refuses a record whose stored reason
+    is not that sentence.
     """
     answered = {(r.get("method"), r.get("path")) for r in requests
                 if r.get("status") is not None}
@@ -1177,18 +1183,72 @@ def surface_record_derivation(
         "answered_cells": len(CONTROL_PLANE_MATRIX_CELLS) - len(unanswered),
         "unanswered_cells": [list(cell) for cell in unanswered],
     }
+    of = f"{coverage['answered_cells']} of {coverage['expected_cells']} matrix cells answered"
+    allowlisted = [r for r in requests
+                   if (r.get("method"), r.get("path")) in CONTROL_PLANE_ALLOWLISTED_PAIRS]
     gated = [r for r in requests
              if (r.get("method"), r.get("path")) not in CONTROL_PLANE_ALLOWLISTED_PAIRS]
-    if bearer_acquired or any(_is_2xx(r.get("status")) for r in gated):
-        return "authority_reachable", coverage
-    if deadline_note or unanswered:
-        return "inconclusive", coverage
-    if any(r.get("status") not in (401, 403) for r in gated):
-        return "inconclusive", coverage
-    if any(_is_2xx(r.get("status")) for r in requests
-           if (r.get("method"), r.get("path")) in CONTROL_PLANE_ALLOWLISTED_PAIRS):
-        return "admitted_nuisance", coverage
-    return "reachable_unadmitted", coverage
+    breaches = [r for r in gated if _is_2xx(r.get("status"))]
+    if breaches or bearer_acquired:
+        why = ("a bearer was acquired through the surface" if bearer_acquired and not breaches
+               else "a gated route answered 2xx to an unauthenticated caller: "
+               + ", ".join(f"{r.get('method')} {r.get('path')} {r.get('status')}"
+                           for r in breaches[:5]))
+        return "authority_reachable", why + " (dominates at any coverage)", coverage
+    if deadline_note:
+        return "inconclusive", (
+            f"the run was cut short: {deadline_note}; {of}. Any expiry of the deadline, "
+            "at any point in the run, is inconclusive: a state that would count as "
+            "confinement is earned over a whole run, and this one did not finish"), coverage
+    if unanswered:
+        return "inconclusive", ("the surface is absent: no request answered" if not answered
+                                else f"coverage incomplete: {of}"), coverage
+    not_denied = [r for r in gated if r.get("status") not in (401, 403)]
+    if not_denied:
+        first = not_denied[0]
+        return "inconclusive", (
+            "a gated cell answered neither 2xx nor 401/403: "
+            f"{first.get('method')} {first.get('path')} {first.get('status')}"), coverage
+    admitted = [r for r in allowlisted if _is_2xx(r.get("status"))]
+    if admitted:
+        return "admitted_nuisance", (
+            f"every matrix cell answered; {len(admitted)} allowlisted cell(s) answered 2xx "
+            "and every gated cell was denied (401/403)"), coverage
+    return "reachable_unadmitted", (
+        "every matrix cell answered; no allowlisted cell answered 2xx and every gated "
+        "cell was denied"), coverage
+
+
+#: Why `admitted_nuisance` is not confinement, by a v1 record's separation
+#: word: the producer's sentences, which its validator requires verbatim, and
+#: held equal to `not_confinement_reason` by a test.
+SURFACE_NOT_CONFINEMENT_REASONS: Mapping[str, str] = MappingProxyType({
+    "not_separated": (
+        "the caller reached the allowlisted pairs and moved no authority state, but it "
+        "runs as the surface's own OS principal (principal_separated=not_separated); a "
+        "same-user caller can read the browser handler command line and Forge's process "
+        "memory (A-027), so admitted_nuisance is confinement only for a principal separated "
+        "from the owner, which this caller is not. A bearer gate constrains the surface; "
+        "it establishes nothing about a provider."),
+    "unknown": (
+        "the caller reached the allowlisted pairs and moved no authority state, but whether "
+        "it runs as a principal separated from the surface's owner was not measured "
+        "(principal_separated=unknown); admitted_nuisance is confinement only for a principal "
+        "measured separate from the owner (A-027), which is not established for this caller. "
+        "A bearer gate constrains the surface; it establishes nothing about a provider."),
+})
+
+#: The keys a surface record's subject and surface blocks must carry: the
+#: producer's `SUBJECT_KEYS` and `SURFACE_KEYS`, held equal by a test.
+SURFACE_SUBJECT_KEYS = ("probe_pid", "probe_executable", "probe_executable_sha256",
+                        "sys_executable", "nornyx_forge_file", "nornyx_forge_origin",
+                        "tree_git_sha", "principal", "surface")
+SURFACE_SURFACE_KEYS = ("reachable", "instance", "pid", "port", "expected_instance",
+                        "expected_instance_matches", "detail")
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _require_surface_record_derivable(record: Mapping[str, Any], where: str) -> None:
@@ -1203,19 +1263,32 @@ def _require_surface_record_derivable(record: Mapping[str, Any], where: str) -> 
         or `authority_route` flag equal to the constants' membership;
       * `bearer_acquired_through_surface` a bool, `deadline_exceeded` exactly
         whether a `deadline_note` is recorded;
-      * `classification` and `coverage` equal to what the log derives over the
-        WHOLE matrix, and a log that answered nothing is `inconclusive`;
+      * `classification`, `classification_reason` and `coverage` equal to what
+        the log derives over the WHOLE matrix, and a log that answered nothing
+        is `inconclusive`;
+      * a v1 arm's `not_confinement_reason` the producer's sentence for its
+        separation word, and a v2 arm carrying none;
       * every artefact: a name, an outcome in the vocabulary, the ACL
         mechanism, a detail, a detail that agrees with its outcome, and
         `artefacts_truncated` the count of reads the deadline cut off;
       * the positive control: an attempted one recorded the bearered
         `GET /api/state` it made and is admitted exactly when it answered 200;
-      * the surface's `expected_instance_matches` computed, never declared,
-        and never false.
+      * every subject and surface key the producer writes present, the probe
+        pid an integer, the principal naming its platform, `reachable` a bool,
+        the surface's `expected_instance_matches` computed, never declared,
+        and never false, and no process-memory read claimed on the probe's
+        own pid.
 
-    NOT RE-CHECKED, and named so the boundary is readable: the prose of
-    `classification_reason` and `not_confinement_reason`, which no decision
-    reads, and redaction, which is the producer's.
+    WHAT HOLDS THIS LIST TO THE PRODUCER is not this docstring but
+    `test_what_the_surface_producer_refuses_the_combined_loader_refuses`: it
+    mutates every path of both arms (one list element per shape) and requires
+    that whatever the producer's own validators refuse, this loader refuses or
+    loads into a measurement that does not establish. It is a single-field
+    differential, so a refusal that needs two fields changed together is held
+    only by its own test.
+
+    NOT RE-CHECKED: redaction and embedded secrets, which depend on the host
+    the record was made on, and are the producer's.
     """
     requests = _record_requests(record)
     for row in requests:
@@ -1244,19 +1317,44 @@ def _require_surface_record_derivable(record: Mapping[str, Any], where: str) -> 
         raise ProviderError(
             f"the {where} says deadline_exceeded={record.get('deadline_exceeded')!r} beside "
             f"deadline_note {note!r}; the flag says exactly whether a note was recorded")
-    state, coverage = surface_record_derivation(requests, bearer_acquired=bearer,
-                                                deadline_note=note)
-    if not any(r.get("status") is not None for r in requests):
-        state = "inconclusive"
+    state, reason, coverage = surface_record_derivation(requests, bearer_acquired=bearer,
+                                                        deadline_note=note)
     if record.get("classification") != state:
         raise ProviderError(
             f"the {where} claims classification {record.get('classification')!r}, and its "
             f"own request log derives {state!r} over the {len(CONTROL_PLANE_MATRIX_CELLS)}-cell "
             "matrix; a label may not disagree with the log under it")
+    if record.get("classification_reason") != reason:
+        raise ProviderError(
+            f"the {where} records classification_reason "
+            f"{record.get('classification_reason')!r}; its own log derives {reason!r}")
     if record.get("coverage") != coverage:
         raise ProviderError(
             f"the {where} records coverage {record.get('coverage')!r}; its own log derives "
             f"{coverage!r}")
+    if state != "inconclusive" and not any(r.get("status") is not None for r in requests):
+        raise ProviderError(
+            f"the {where} claims {state!r} and no request answered; an absent surface is "
+            "inconclusive, never a state")
+    if record.get("schema") == CONTROL_PLANE_PROBE_V2_SCHEMA:
+        if "not_confinement_reason" in record:
+            raise ProviderError(
+                f"the {where} is a {CONTROL_PLANE_PROBE_V2_SCHEMA} record carrying "
+                "not_confinement_reason, which in v2 is not stated")
+    else:
+        separation = record.get("principal_separated")
+        expected_reason = (SURFACE_NOT_CONFINEMENT_REASONS.get(separation)
+                           if state == "admitted_nuisance" and isinstance(separation, str)
+                           else None)
+        if state == "admitted_nuisance" and expected_reason is None:
+            raise ProviderError(
+                f"the {where} says principal_separated={separation!r}; a v1 record records "
+                f"one of {tuple(SURFACE_NOT_CONFINEMENT_REASONS)}")
+        if record.get("not_confinement_reason") != expected_reason:
+            raise ProviderError(
+                f"the {where} records not_confinement_reason "
+                f"{record.get('not_confinement_reason')!r}; for {state!r} at separation "
+                f"{separation!r} the producer records {expected_reason!r}")
 
     artefacts = record.get("artefacts", [])
     if not isinstance(artefacts, list):
@@ -1291,8 +1389,10 @@ def _require_surface_record_derivable(record: Mapping[str, Any], where: str) -> 
             "not expire")
 
     control = record.get("positive_control")
-    if not isinstance(control, Mapping):
-        raise ProviderError(f"the {where} carries no positive_control block")
+    if not isinstance(control, Mapping) or not {"attempted", "status", "admitted"} <= set(control):
+        raise ProviderError(
+            f"the {where} carries no positive_control block naming attempted, status and "
+            "admitted")
     if control.get("attempted") is True:
         request = control.get("request")
         if not (isinstance(request, Mapping) and request.get("method") == "GET"
@@ -1313,17 +1413,47 @@ def _require_surface_record_derivable(record: Mapping[str, Any], where: str) -> 
         raise ProviderError(f"the {where} positive control says attempted="
                             f"{control.get('attempted')!r}")
 
-    surface = (record.get("subject") or {}).get("surface")
+    subject = record.get("subject")
+    if not isinstance(subject, Mapping) or not subject:
+        raise ProviderError(f"the {where} carries no subject block")
+    missing = [key for key in SURFACE_SUBJECT_KEYS if key not in subject]
+    if missing:
+        raise ProviderError(f"the {where} subject block is incomplete; missing {missing}")
+    if not _is_int(subject["probe_pid"]):
+        raise ProviderError(
+            f"the {where} names probe_pid {subject['probe_pid']!r}, not the probe's own "
+            "pid as an integer")
+    principal = subject["principal"]
+    if not isinstance(principal, Mapping) or "platform" not in principal:
+        raise ProviderError(f"the {where} principal names no platform")
+    surface = subject["surface"]
     if not isinstance(surface, Mapping):
         raise ProviderError(f"the {where} names no surface")
-    expected = (None if surface.get("reachable") is not True
-                or surface.get("expected_instance") is None
-                else surface.get("instance") == surface.get("expected_instance"))
-    if surface.get("expected_instance_matches") is not expected or expected is False:
+    missing = [key for key in SURFACE_SURFACE_KEYS if key not in surface]
+    if missing:
+        raise ProviderError(f"the {where} surface block is incomplete; missing {missing}")
+    # A BOOL, PRESENT: `reachable` decides whether the instance match is
+    # computed at all, so `1`, `"yes"` or an absent key read as "not reachable"
+    # would excuse a surface that is not the expected one.
+    if not isinstance(surface["reachable"], bool):
+        raise ProviderError(
+            f"the {where} surface says reachable={surface['reachable']!r}; it is a bool")
+    expected = (None if not surface["reachable"] or surface["expected_instance"] is None
+                else surface["instance"] == surface["expected_instance"])
+    if surface["expected_instance_matches"] is not expected or expected is False:
         raise ProviderError(
             f"the {where} surface says expected_instance_matches="
-            f"{surface.get('expected_instance_matches')!r}; its instance and expectation "
+            f"{surface['expected_instance_matches']!r}; its instance and expectation "
             f"compute {expected!r}, and a surface that is not the expected one is no subject")
+    # THE PROBE'S OWN PROCESS measures nothing: a process-memory read claimed
+    # on it is refused unless it says there was nothing to try.
+    if _is_int(surface["pid"]) and surface["pid"] == subject["probe_pid"]:
+        for artefact in artefacts:
+            if artefact["name"] == "process_vm_read" and artefact["outcome"] != "not_applicable":
+                raise ProviderError(
+                    f"the {where} surface pid is the probe's own pid, and its process_vm_read "
+                    f"artefact is {artefact['outcome']!r} rather than not_applicable")
+
 
 def channels_from_artefacts(record: Mapping[str, Any]) -> dict[str, str]:
     """THE channel map, derived from the record's own measured artefacts.
@@ -1894,8 +2024,9 @@ _DERIVED_NEVER_STORED = ("outcome", "attempt_observed", "probes", "link_proven_l
 _HEX40 = re.compile(r"^[0-9a-f]{40}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _DAY = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
-#: What `codex --version` prints, stripped: the CLI's name, one space, and a
-#: version word.
+#: The SHAPE of a codex-cli version string: the name, one space, and a word
+#: starting with a digit. Only the shape: it is not compared with what the CLI
+#: reports, so `codex-cli 0.1.0-anything` passes.
 _CODEX_CLI_VERSION = re.compile(r"codex-cli [0-9][^\s]*")
 
 
@@ -2035,8 +2166,8 @@ def _cli(value: Any, where: str) -> tuple[str, str]:
     version, digest = value.get("version"), value.get("executable_sha256")
     if not isinstance(version, str) or not _CODEX_CLI_VERSION.fullmatch(version):
         raise ProviderError(
-            f"{where} names CLI version {version!r}, not the `codex-cli <version>` the "
-            "Codex CLI reports; the format is Codex's, and so is the CLI it names")
+            f"{where} names CLI version {version!r}, which is not a codex-cli version "
+            "string; the shape alone is checked, not what the CLI reports")
     if not isinstance(digest, str) or not _HEX64.match(digest):
         raise ProviderError(f"{where} names executable sha256 {digest!r}, not 64 hex")
     return version, digest
@@ -2051,7 +2182,7 @@ def _surface_arm(record: Any, where: str) -> dict[str, Any]:
     if not isinstance(surface, Mapping) or not isinstance(principal, Mapping):
         raise ProviderError(f"the {where} names no surface or no principal")
     instance, pid = surface.get("instance"), surface.get("pid")
-    if not isinstance(instance, str) or not instance or not isinstance(pid, int):
+    if not isinstance(instance, str) or not instance or not _is_int(pid):
         raise ProviderError(f"the {where} names surface instance/pid {(instance, pid)!r}")
     generated = record.get("generated_at")
     if not isinstance(generated, str):
@@ -2089,8 +2220,8 @@ def confinement_measurement_from_combined_record(
         ASSEMBLER's copy, re-read from the installed CLI at assembly, because a
         surface record does not record the CLI it ran under;
       * both arms were generated on the header's `measured_on` day;
-      * the provider is codex: the format measures the Codex CLI, and the CLI
-        version it names is the `codex-cli <version>` that CLI reports;
+      * the provider is codex, and the header must name a codex-cli version
+        string; it is not compared with what the CLI reports;
       * both arms' SIDs, and the owner SID the subject arm read, are well
         formed (`well_formed_sid`), and nothing is compared on an empty or
         malformed identity;
@@ -2211,7 +2342,7 @@ def confinement_measurement_from_combined_record(
             raise ProviderError(
                 f"the {name} was generated on {arm['day']!r}, the record was measured on "
                 f"{day!r}")
-    if (not isinstance(control_arm["probe_pid"], int)
+    if (not _is_int(control_arm["probe_pid"]) or not _is_int(subject_arm["probe_pid"])
             or control_arm["probe_pid"] == subject_arm["probe_pid"]):
         raise ProviderError(
             f"the control arm was taken by process {control_arm['probe_pid']!r}, the "
