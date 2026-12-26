@@ -2,6 +2,39 @@
 
 ## Unreleased — hardening from adversarial review
 
+- A combined Codex confinement measurement now has a producer and a loader
+  (A-071), and no row moves. `write_probe_from_observation` derives a write
+  probe's outcome and `attempt_observed` from what was observed -- the attempt
+  marker, the return code, the canary, the paired unsandboxed control and the
+  helper's `PermissionError` -- and refuses a record that states either.
+  `confinement_measurement_from_combined_record` binds five write observations
+  and the two control-plane arms to one revision, one platform word, one CLI
+  version and digest and one day, checks the control arm is the owner's own
+  run, and derives the control-plane probe
+  rather than storing it. `scripts/probe_codex_confinement.py` measures the
+  writes under `codex sandbox` with a paired twin against new canaries only,
+  assembles the record, validates it through the loader and writes only a new
+  file; it records the shipped invocation and how it differs from the measured
+  one. `scripts/probe_principal_separation.py` reads the Windows owner's
+  token user, unconfined, between two re-reads of the surface, and records who
+  read it. The platform word is mapped (`PLATFORM_WORDS`, moved into the
+  contract) only inside a combined record; a standalone probe, v1 or v2, keeps
+  its raw word, so one v2 probe cannot complete PA-01's authored measurement.
+  A `ConfinementMeasurement` assembled by hand from probes is
+  not checked for common origin, so only a measurement produced by the
+  combined loader counts as measurement-run evidence. The combined loader
+  re-derives each surface arm's classification, reason and coverage from its
+  own log over the whole request matrix, and a differential test with the
+  producer's validators as oracle requires it to refuse every single-field
+  mutant, and every mutant of a pair of sibling scalar fields, of either arm
+  they refuse; a deadline note is read by one predicate, and a measurement
+  arm's surface must be reachable; it loads for codex alone, and
+  the header must name a codex-cli version string, which is not compared with
+  what the CLI reports; and an empty, malformed or non-canonical SID, or a
+  malformed uid, is refused rather than read as a principal.
+  A v2 record's separation summary is re-derived from its principals. No
+  record ships, both historical records are untouched, and the codex row stays
+  `declared`.
 - The installer toolchain jobs cache the build packages (A-070). The
   `nsis-toolchain` job restores the packages of an earlier run of the same
   lock, keyed by the lock's hash with no fallback key, and

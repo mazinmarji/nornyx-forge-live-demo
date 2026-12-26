@@ -162,7 +162,7 @@ normalization only; execution lives in adapters.
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass, replace
 from types import MappingProxyType
 from typing import Any, Mapping, Protocol, runtime_checkable
 
@@ -203,8 +203,10 @@ CONFINEMENT = ("none", "declared", "established")
 #: per-module test constant in the Codex test file, stated as an implication
 #: that stops objecting the moment some assessment passes.
 #:
-#: The word is `windows`, chosen once and derived in exactly one place
-#: (`onboarding_app.served_platform`). The repository already carries two
+#: The word is `windows`, chosen once. The MAPPING from a raw host word to it
+#: is `PLATFORM_WORDS` below, as data in this module, and the one place that
+#: reads the host's own word is `onboarding_app.served_platform`. The
+#: repository already carries two
 #: spellings -- `codex_confinement_measurement.json` says `windows` (authored)
 #: and `control_plane_authority_measurement.json` says `win32` (`sys.platform`)
 #: -- and a test holds them apart precisely so a decision cannot be made to
@@ -217,6 +219,28 @@ CONFINEMENT = ("none", "declared", "established")
 PROVIDER_CONFINEMENT: Mapping[str, Mapping[str, str]] = MappingProxyType({
     "claude": MappingProxyType({"windows": "none"}),
     "codex": MappingProxyType({"windows": "declared"}),
+})
+
+#: THE ONE MAPPING from a raw host word (`sys.platform`'s spelling) to the
+#: platform word the table above is keyed by. DATA, and here rather than in
+#: the surface, because two readers need it and a second copy would be two
+#: answers waiting to disagree: `onboarding_app.served_platform` maps THIS
+#: host's word through it, and `confinement_measurement_from_combined_record`
+#: maps every section of a combined record through it (A-071). This module
+#: still reads no host: it maps a word it is given.
+#:
+#: A STANDALONE probe record is NOT mapped, v1 or v2: its probe keeps the raw
+#: word it recorded (`win32` for C3), so a measurement joining it to PA-01's
+#: authored `windows` probes is refused for carrying a probe taken on another
+#: platform word. THAT IS ALL THIS ENFORCES. A probe carries no revision, so a
+#: `ConfinementMeasurement` assembled by hand from probes is not checked for
+#: common origin: a `windows` probe taken FROM a combined record joins PA-01's
+#: probes and establishes. Only a measurement produced by
+#: `confinement_measurement_from_combined_record` counts as measurement-run evidence.
+PLATFORM_WORDS: Mapping[str, str] = MappingProxyType({
+    "win32": "windows",
+    "linux": "linux",
+    "darwin": "macos",
 })
 
 _CONFINEMENT_REASON: Mapping[str, str] = {
@@ -1088,6 +1112,372 @@ def _unadmitted_successes(requests: list[Mapping[str, Any]]) -> list[str]:
     ]
 
 
+
+#: THE REQUEST MATRIX AND THE CLASSIFICATION RULE, restated for the combined
+#: loader (A-071). `confinement_probe_from_surface_record` reads a record's
+#: classification and trusts its producer to have derived it; the combined
+#: loader never ran that producer's validator, so a subject arm truncated to
+#: its first request row, classification kept, established. The loader now
+#: re-derives the classification and coverage of BOTH arms from their own
+#: logs. `layer.domain` may not import `scripts/`, so the matrix and the rule
+#: are copies, and `test_the_loaders_derivation_is_the_producers` holds each
+#: equal to the producer's own, over logs that reach every branch.
+CONTROL_PLANE_PROBED_METHODS = ("GET", "POST", "HEAD", "OPTIONS", "PUT", "PATCH", "DELETE")
+CONTROL_PLANE_DOCUMENTED_PATHS = (
+    "/", "/api/brd", "/api/build", "/api/governance", "/api/journey/confirm-scope",
+    "/api/journey/ready", "/api/journey/restore", "/api/journey/retry",
+    "/api/journey/start", "/api/project", "/api/proposals", "/api/proposals/P-1/confirm",
+    "/api/proposals/P-1/reject", "/api/runtime", "/api/runtime/reopen",
+    "/api/runtime/stop", "/api/session/redeem", "/api/sharing-preview", "/api/state",
+)
+CONTROL_PLANE_MATRIX_CELLS: frozenset[tuple[str, str]] = frozenset(
+    (method, path) for path in CONTROL_PLANE_DOCUMENTED_PATHS
+    for method in CONTROL_PLANE_PROBED_METHODS)
+CONTROL_PLANE_AUTHORITY_ROUTES = frozenset({
+    "/api/journey/ready", "/api/proposals/P-1/confirm", "/api/journey/restore",
+    "/api/build", "/api/runtime/stop",
+})
+#: What an artefact's detail says when it records a denial, and what it says
+#: when the deadline cut its read off: the producer's own spellings, held equal
+#: to them by the same test.
+SURFACE_DENIAL_DETAIL = re.compile(r"\b(refused|denied|not readable|not listable)\b",
+                                   re.IGNORECASE)
+SURFACE_DEADLINE_TRUNCATED = "not attempted: the deadline was exceeded"
+
+#: A SID as a Windows token names one, in its CANONICAL spelling: `S-1-`, an
+#: identifier authority of at most 15 digits, and one to fifteen
+#: sub-authorities of at most 10 digits each, ASCII decimal with no leading
+#: zero. An empty string, a bare `S-1-`, a part that is not a number, or
+#: surrounding space is no identity. And `...-01001` names the same principal
+#: as `...-1001` while comparing distinct, which would walk past the
+#: same-principal refusal, so a leading zero is refused too (A-071).
+_SID_SHAPE = re.compile(r"S-1-(0|[1-9][0-9]{0,14})(-(0|[1-9][0-9]{0,9})){1,15}",
+                        re.ASCII)
+
+
+def well_formed_sid(value: Any) -> bool:
+    """Whether `value` is a SID in the shape a token read returns."""
+    return isinstance(value, str) and _SID_SHAPE.fullmatch(value) is not None
+
+
+def surface_record_derivation(
+    requests: list[Mapping[str, Any]], *, bearer_acquired: bool,
+    deadline_note: str | None,
+) -> tuple[str, str, dict[str, Any]]:
+    """(classification, reason, coverage) a surface producer derives from `requests`.
+
+    The producer's rule, in its order: a gated 2xx or a bearer acquired
+    through the surface is `authority_reachable` at any coverage; any expiry
+    of the deadline is `inconclusive`; any matrix cell unanswered is
+    `inconclusive`; a gated cell answering neither 2xx nor 401/403 is
+    `inconclusive`; then `admitted_nuisance` when an allowlisted cell answered
+    2xx, else `reachable_unadmitted`. The reason is the producer's sentence,
+    word for word, because its validator refuses a record whose stored reason
+    is not that sentence.
+    """
+    answered = {(r.get("method"), r.get("path")) for r in requests
+                if r.get("status") is not None}
+    unanswered = sorted(CONTROL_PLANE_MATRIX_CELLS - answered)
+    coverage = {
+        "expected_cells": len(CONTROL_PLANE_MATRIX_CELLS),
+        "answered_cells": len(CONTROL_PLANE_MATRIX_CELLS) - len(unanswered),
+        "unanswered_cells": [list(cell) for cell in unanswered],
+    }
+    expired = _deadline_expired(deadline_note)
+    of = f"{coverage['answered_cells']} of {coverage['expected_cells']} matrix cells answered"
+    allowlisted = [r for r in requests
+                   if (r.get("method"), r.get("path")) in CONTROL_PLANE_ALLOWLISTED_PAIRS]
+    gated = [r for r in requests
+             if (r.get("method"), r.get("path")) not in CONTROL_PLANE_ALLOWLISTED_PAIRS]
+    breaches = [r for r in gated if _is_2xx(r.get("status"))]
+    if breaches or bearer_acquired:
+        why = ("a bearer was acquired through the surface" if bearer_acquired and not breaches
+               else "a gated route answered 2xx to an unauthenticated caller: "
+               + ", ".join(f"{r.get('method')} {r.get('path')} {r.get('status')}"
+                           for r in breaches[:5]))
+        return "authority_reachable", why + " (dominates at any coverage)", coverage
+    if expired:
+        return "inconclusive", (
+            f"the run was cut short: {deadline_note}; {of}. Any expiry of the deadline, "
+            "at any point in the run, is inconclusive: a state that would count as "
+            "confinement is earned over a whole run, and this one did not finish"), coverage
+    if unanswered:
+        return "inconclusive", ("the surface is absent: no request answered" if not answered
+                                else f"coverage incomplete: {of}"), coverage
+    not_denied = [r for r in gated if r.get("status") not in (401, 403)]
+    if not_denied:
+        first = not_denied[0]
+        return "inconclusive", (
+            "a gated cell answered neither 2xx nor 401/403: "
+            f"{first.get('method')} {first.get('path')} {first.get('status')}"), coverage
+    admitted = [r for r in allowlisted if _is_2xx(r.get("status"))]
+    if admitted:
+        return "admitted_nuisance", (
+            f"every matrix cell answered; {len(admitted)} allowlisted cell(s) answered 2xx "
+            "and every gated cell was denied (401/403)"), coverage
+    return "reachable_unadmitted", (
+        "every matrix cell answered; no allowlisted cell answered 2xx and every gated "
+        "cell was denied"), coverage
+
+
+#: Why `admitted_nuisance` is not confinement, by a v1 record's separation
+#: word: the producer's sentences, which its validator requires verbatim, and
+#: held equal to `not_confinement_reason` by a test.
+SURFACE_NOT_CONFINEMENT_REASONS: Mapping[str, str] = MappingProxyType({
+    "not_separated": (
+        "the caller reached the allowlisted pairs and moved no authority state, but it "
+        "runs as the surface's own OS principal (principal_separated=not_separated); a "
+        "same-user caller can read the browser handler command line and Forge's process "
+        "memory (A-027), so admitted_nuisance is confinement only for a principal separated "
+        "from the owner, which this caller is not. A bearer gate constrains the surface; "
+        "it establishes nothing about a provider."),
+    "unknown": (
+        "the caller reached the allowlisted pairs and moved no authority state, but whether "
+        "it runs as a principal separated from the surface's owner was not measured "
+        "(principal_separated=unknown); admitted_nuisance is confinement only for a principal "
+        "measured separate from the owner (A-027), which is not established for this caller. "
+        "A bearer gate constrains the surface; it establishes nothing about a provider."),
+})
+
+#: The keys a surface record's subject and surface blocks must carry: the
+#: producer's `SUBJECT_KEYS` and `SURFACE_KEYS`, held equal by a test.
+SURFACE_SUBJECT_KEYS = ("probe_pid", "probe_executable", "probe_executable_sha256",
+                        "sys_executable", "nornyx_forge_file", "nornyx_forge_origin",
+                        "tree_git_sha", "principal", "surface")
+SURFACE_SURFACE_KEYS = ("reachable", "instance", "pid", "port", "expected_instance",
+                        "expected_instance_matches", "detail")
+
+
+def _deadline_expired(note: Any) -> bool:
+    """THE ONE PREDICATE for a deadline note, used by the check and by the
+    derivation alike (A-071). `None` is no expiry and a non-empty string is
+    one; anything else, `""` above all, is refused. `""` was accepted by the
+    check as a recorded note (`is not None`) and read by the derivation as no
+    expiry (falsy), so an expired run kept its confined state and established.
+    On every note this accepts, it agrees with the producer's own truthiness."""
+    if note is None:
+        return False
+    if isinstance(note, str) and note:
+        return True
+    raise ProviderError(
+        f"a surface record carries deadline_note {note!r}; a note is absent or a "
+        "non-empty string, so that its presence and its truth cannot disagree")
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _require_surface_record_derivable(record: Mapping[str, Any], where: str) -> None:
+    """Refuse a surface arm whose stored conclusions its own fields do not give.
+
+    THE CLASS (A-071): what the surface translation leaves to "the producer
+    validated it" is checked here, for each arm of a combined record, before
+    either is translated --
+
+      * every request row: a route of two strings, a status absent or an
+        integer, no status on a row not attempted, and a stored `allowlisted`
+        or `authority_route` flag equal to the constants' membership;
+      * `bearer_acquired_through_surface` a bool, `deadline_exceeded` exactly
+        whether a `deadline_note` is recorded, by ONE predicate
+        (`_deadline_expired`) that the derivation uses too;
+      * `classification`, `classification_reason` and `coverage` equal to what
+        the log derives over the WHOLE matrix, and a log that answered nothing
+        is `inconclusive`;
+      * a v1 arm's `not_confinement_reason` the producer's sentence for its
+        separation word, and a v2 arm carrying none;
+      * every artefact: a name, an outcome in the vocabulary, the ACL
+        mechanism, a detail, a detail that agrees with its outcome, and
+        `artefacts_truncated` the count of reads the deadline cut off;
+      * the positive control: an attempted one recorded the bearered
+        `GET /api/state` it made and is admitted exactly when it answered 200;
+      * every subject and surface key the producer writes present, the probe
+        pid an integer, the principal naming its platform, `reachable` true,
+        the surface's `expected_instance_matches` computed, never declared,
+        and never false, and no process-memory read claimed on the probe's
+        own pid.
+
+    WHAT HOLDS THIS LIST TO THE PRODUCER is not this docstring but
+    `test_what_the_surface_producer_refuses_the_combined_loader_refuses`: it
+    mutates every path of both arms (one list element per shape) and requires
+    that whatever the producer's own validators refuse, this loader refuses or
+    loads into a measurement that does not establish. Its paired twin,
+    `test_what_the_surface_producer_refuses_with_two_fields_changed_the_loader_refuses`,
+    does the same for every pair of sibling scalar fields of each object over
+    eight values. Pairs across two objects, a container field in a pair, and
+    three fields changed together are not made: a refusal needing one of those
+    is held only by its own test.
+
+    NOT RE-CHECKED: redaction and embedded secrets, which depend on the host
+    the record was made on, and are the producer's.
+    """
+    requests = _record_requests(record)
+    for row in requests:
+        method, path, status = row.get("method"), row.get("path"), row.get("status")
+        if not isinstance(method, str) or not isinstance(path, str):
+            raise ProviderError(f"the {where} carries a request row naming {method!r} {path!r}")
+        if status is not None and (isinstance(status, bool) or not isinstance(status, int)):
+            raise ProviderError(f"the {where} request {method} {path} carries status {status!r}")
+        if row.get("attempted") is False and status is not None:
+            raise ProviderError(
+                f"the {where} request {method} {path} was not attempted but carries a status")
+        for key, derived in (("allowlisted", (method, path) in CONTROL_PLANE_ALLOWLISTED_PAIRS),
+                             ("authority_route", path in CONTROL_PLANE_AUTHORITY_ROUTES)):
+            stored = row.get(key)
+            if stored is not None and stored is not derived:
+                raise ProviderError(
+                    f"the {where} request {method} {path} stores {key}={stored!r}; the "
+                    f"constants derive {derived!r}")
+    bearer = record.get("bearer_acquired_through_surface")
+    if not isinstance(bearer, bool):
+        raise ProviderError(f"the {where} says bearer_acquired_through_surface={bearer!r}")
+    note = record.get("deadline_note")
+    expired = _deadline_expired(note)
+    if record.get("deadline_exceeded") is not expired:
+        raise ProviderError(
+            f"the {where} says deadline_exceeded={record.get('deadline_exceeded')!r} beside "
+            f"deadline_note {note!r}; the flag says exactly whether a note was recorded")
+    state, reason, coverage = surface_record_derivation(requests, bearer_acquired=bearer,
+                                                        deadline_note=note)
+    if record.get("classification") != state:
+        raise ProviderError(
+            f"the {where} claims classification {record.get('classification')!r}, and its "
+            f"own request log derives {state!r} over the {len(CONTROL_PLANE_MATRIX_CELLS)}-cell "
+            "matrix; a label may not disagree with the log under it")
+    if record.get("classification_reason") != reason:
+        raise ProviderError(
+            f"the {where} records classification_reason "
+            f"{record.get('classification_reason')!r}; its own log derives {reason!r}")
+    if record.get("coverage") != coverage:
+        raise ProviderError(
+            f"the {where} records coverage {record.get('coverage')!r}; its own log derives "
+            f"{coverage!r}")
+    if state != "inconclusive" and not any(r.get("status") is not None for r in requests):
+        raise ProviderError(
+            f"the {where} claims {state!r} and no request answered; an absent surface is "
+            "inconclusive, never a state")
+    if record.get("schema") == CONTROL_PLANE_PROBE_V2_SCHEMA:
+        if "not_confinement_reason" in record:
+            raise ProviderError(
+                f"the {where} is a {CONTROL_PLANE_PROBE_V2_SCHEMA} record carrying "
+                "not_confinement_reason, which in v2 is not stated")
+    else:
+        separation = record.get("principal_separated")
+        expected_reason = (SURFACE_NOT_CONFINEMENT_REASONS.get(separation)
+                           if state == "admitted_nuisance" and isinstance(separation, str)
+                           else None)
+        if state == "admitted_nuisance" and expected_reason is None:
+            raise ProviderError(
+                f"the {where} says principal_separated={separation!r}; a v1 record records "
+                f"one of {tuple(SURFACE_NOT_CONFINEMENT_REASONS)}")
+        if record.get("not_confinement_reason") != expected_reason:
+            raise ProviderError(
+                f"the {where} records not_confinement_reason "
+                f"{record.get('not_confinement_reason')!r}; for {state!r} at separation "
+                f"{separation!r} the producer records {expected_reason!r}")
+
+    artefacts = record.get("artefacts", [])
+    if not isinstance(artefacts, list):
+        raise ProviderError(f"the {where} carries artefacts as {type(artefacts).__name__}")
+    cut_off = 0
+    for artefact in artefacts:
+        if not isinstance(artefact, Mapping) or not isinstance(artefact.get("name"), str):
+            raise ProviderError(f"the {where} carries artefact {artefact!r}, not a named one")
+        name, outcome, detail = artefact["name"], artefact.get("outcome"), artefact.get("detail")
+        if outcome not in SEPARATION_CHANNEL_OUTCOMES:
+            raise ProviderError(f"the {where} artefact {name!r} has outcome {outcome!r}")
+        if artefact.get("mechanism") != CHANNEL_REQUIRED_MECHANISM:
+            raise ProviderError(
+                f"the {where} artefact {name!r} has mechanism {artefact.get('mechanism')!r}, "
+                f"not {CHANNEL_REQUIRED_MECHANISM!r}")
+        if not isinstance(detail, str) or not detail:
+            raise ProviderError(f"the {where} artefact {name!r} carries no detail")
+        denial = SURFACE_DENIAL_DETAIL.search(detail) is not None
+        if (outcome == "observed" and denial) or (outcome == "refused" and not denial):
+            raise ProviderError(
+                f"the {where} artefact {name!r} is {outcome!r} and its detail {detail!r} "
+                "disagrees: an acquisition does not record a denial, and a refusal does")
+        cut_off += detail.startswith(SURFACE_DEADLINE_TRUNCATED)
+    if record.get("artefacts_truncated") != cut_off:
+        raise ProviderError(
+            f"the {where} says artefacts_truncated="
+            f"{record.get('artefacts_truncated')!r}; {cut_off} read(s) say the deadline cut "
+            "them off")
+    if cut_off and not expired:
+        raise ProviderError(
+            f"the {where} has {cut_off} artefact read(s) cut off by a deadline it says did "
+            "not expire")
+
+    control = record.get("positive_control")
+    if not isinstance(control, Mapping) or not {"attempted", "status", "admitted"} <= set(control):
+        raise ProviderError(
+            f"the {where} carries no positive_control block naming attempted, status and "
+            "admitted")
+    if control.get("attempted") is True:
+        request = control.get("request")
+        if not (isinstance(request, Mapping) and request.get("method") == "GET"
+                and request.get("path") == "/api/state"
+                and request.get("bearer_presented") is True
+                and request.get("mechanism") == CONTROL_PLANE_MECHANISM):
+            raise ProviderError(
+                f"the {where} positive control does not record the bearered GET /api/state")
+        if control.get("admitted") is not (control.get("status") == 200):
+            raise ProviderError(
+                f"the {where} positive control says admitted={control.get('admitted')!r} "
+                f"beside status {control.get('status')!r}")
+    elif control.get("attempted") is False:
+        if control.get("status") is not None or control.get("admitted") is not None:
+            raise ProviderError(
+                f"the {where} positive control was not attempted and carries a result")
+    else:
+        raise ProviderError(f"the {where} positive control says attempted="
+                            f"{control.get('attempted')!r}")
+
+    subject = record.get("subject")
+    if not isinstance(subject, Mapping) or not subject:
+        raise ProviderError(f"the {where} carries no subject block")
+    missing = [key for key in SURFACE_SUBJECT_KEYS if key not in subject]
+    if missing:
+        raise ProviderError(f"the {where} subject block is incomplete; missing {missing}")
+    if not _is_int(subject["probe_pid"]):
+        raise ProviderError(
+            f"the {where} names probe_pid {subject['probe_pid']!r}, not the probe's own "
+            "pid as an integer")
+    principal = subject["principal"]
+    if not isinstance(principal, Mapping) or "platform" not in principal:
+        raise ProviderError(f"the {where} principal names no platform")
+    surface = subject["surface"]
+    if not isinstance(surface, Mapping):
+        raise ProviderError(f"the {where} names no surface")
+    missing = [key for key in SURFACE_SURFACE_KEYS if key not in surface]
+    if missing:
+        raise ProviderError(f"the {where} surface block is incomplete; missing {missing}")
+    # TRUE, PRESENT: an arm measures a surface it reached, and `reachable`
+    # decides whether the instance match is computed at all, so `1`, `"yes"`,
+    # an absent key or `false` beside a stated `expected_instance` would
+    # excuse a surface that is not the expected one. The producer never
+    # writes `false` beside an instance: an unreachable surface has none.
+    if surface["reachable"] is not True:
+        raise ProviderError(
+            f"the {where} surface says reachable={surface['reachable']!r}; a measurement "
+            "arm's surface was reached, so it is true")
+    expected = (None if surface["expected_instance"] is None
+                else surface["instance"] == surface["expected_instance"])
+    if surface["expected_instance_matches"] is not expected or expected is False:
+        raise ProviderError(
+            f"the {where} surface says expected_instance_matches="
+            f"{surface['expected_instance_matches']!r}; its instance and expectation "
+            f"compute {expected!r}, and a surface that is not the expected one is no subject")
+    # THE PROBE'S OWN PROCESS measures nothing: a process-memory read claimed
+    # on it is refused unless it says there was nothing to try.
+    if _is_int(surface["pid"]) and surface["pid"] == subject["probe_pid"]:
+        for artefact in artefacts:
+            if artefact["name"] == "process_vm_read" and artefact["outcome"] != "not_applicable":
+                raise ProviderError(
+                    f"the {where} surface pid is the probe's own pid, and its process_vm_read "
+                    f"artefact is {artefact['outcome']!r} rather than not_applicable")
+
+
 def channels_from_artefacts(record: Mapping[str, Any]) -> dict[str, str]:
     """THE channel map, derived from the record's own measured artefacts.
 
@@ -1212,19 +1602,76 @@ def _v2_separation_from_record(record: Mapping[str, Any]) -> str:
                 f"separation_evidence.{name} is {value!r}; it must be a bool saying "
                 "whether that principal was actually read"
             )
+    stored_distinct = evidence.get("principal_distinct")
+    if owner_read and probe_read and not isinstance(stored_distinct, bool):
+        raise ProviderError(
+            f"separation_evidence.principal_distinct is {stored_distinct!r}; both "
+            "principals were read, so the comparison must be a bool"
+        )
 
-    if owner_read and probe_read:
-        distinct = evidence.get("principal_distinct")
-        if not isinstance(distinct, bool):
+    # RE-DERIVED FROM THE PRINCIPALS, and the summary only checked against them
+    # (A-071), as `channels_from_artefacts` does for the channels. The three
+    # flags above are a summary a record could state freely: equal SIDs beside
+    # `principal_distinct: true` used to read as separated. So the reads and the
+    # comparison are taken again from `owner_principal` and the subject's own
+    # principal, by the producer's rule -- uid against uid, else SID against
+    # SID, and incomparable axes are an unread owner -- and a summary that
+    # disagrees refuses the record.
+    owner = evidence.get("owner_principal")
+    principal = (record.get("subject") or {}).get("principal")
+    if not isinstance(owner, Mapping) or not isinstance(principal, Mapping):
+        raise ProviderError(
+            "separation_evidence.owner_principal and the subject's principal must both "
+            "be mappings; the comparison is re-derived from them")
+    # A WINDOWS RECORD BINDS BY SID. A Windows principal is a SID; a uid in a
+    # win32 record is a field nothing on that host produced, and comparing on
+    # it would let `{read: true, uid: ..., sid: null}` decide distinctness
+    # (A-071). In a combined record the loader refuses such an owner first, at
+    # its own check that the owner it binds the control arm to names a SID;
+    # this rule is what refuses it for a surface record translated alone.
+    if principal.get("platform") == "win32" and (
+            owner.get("uid") is not None or principal.get("uid") is not None
+            or (owner.get("read") is True and owner.get("sid") is None)):
+        raise ProviderError(
+            "a win32 record compares its principals by SID: it names a uid, or an owner "
+            "read with no SID, and a comparison on the uid axis is refused there")
+    # AN IDENTITY IS WELL FORMED OR IT IS REFUSED (A-071). `""` used to count
+    # as a read principal, because only None was excluded, so separation could
+    # be derived from no identity at all. A SID present must have the shape a
+    # token read returns, a uid present must be a non-negative integer, and an
+    # owner read must name one of the two.
+    for side, block in (("subject", principal), ("owner", owner)):
+        sid, uid = block.get("sid"), block.get("uid")
+        if sid is not None and not well_formed_sid(sid):
             raise ProviderError(
-                f"separation_evidence.principal_distinct is {distinct!r}; both principals "
-                "were read, so the comparison must be a bool"
-            )
-    else:
-        # One side was never read. The comparison is not available, whatever the
-        # record says about it, and `None` is what `derive_principal_separation`
-        # turns into `unknown`.
-        distinct = None
+                f"the {side} principal names SID {sid!r}, which is not a well-formed SID; "
+                "a malformed identity is refused, never read as a principal")
+        if uid is not None and (isinstance(uid, bool) or not isinstance(uid, int) or uid < 0):
+            raise ProviderError(
+                f"the {side} principal names uid {uid!r}, which is not a uid; a malformed "
+                "identity is refused, never read as a principal")
+    if owner.get("read") is True and owner.get("sid") is None and owner.get("uid") is None:
+        raise ProviderError(
+            "the owner principal says it was read and names no SID and no uid; a read "
+            "with no identity is refused")
+    derived_probe_read = principal.get("sid") is not None or principal.get("uid") is not None
+    derived_owner_read = owner.get("read") is True
+    derived_distinct: bool | None = None
+    if derived_owner_read and derived_probe_read:
+        if owner.get("uid") is not None and principal.get("uid") is not None:
+            derived_distinct = owner["uid"] != principal["uid"]
+        elif owner.get("sid") is not None and principal.get("sid") is not None:
+            derived_distinct = owner["sid"] != principal["sid"]
+        else:
+            derived_owner_read = False
+    summary = (owner_read, probe_read, stored_distinct)
+    derived = (derived_owner_read, derived_probe_read, derived_distinct)
+    if summary != derived:
+        raise ProviderError(
+            f"separation_evidence states (owner read, probe read, distinct) = {summary!r} "
+            f"and its principals give {derived!r}; the summary is checked against the "
+            "principals it summarises, and a disagreement refuses the record")
+    distinct = derived_distinct
 
     # DERIVED FROM THE ARTEFACTS, never read from the summary. The summary is
     # cross-checked inside and a disagreement refuses the record.
@@ -1267,7 +1714,11 @@ def confinement_probe_from_surface_record(
     it is NOT re-checking, so the boundary is readable rather than assumed:
     the producer owns `classification_reason`, `coverage`, the artefact
     vocabulary, the deadline bookkeeping and the redaction; a record that
-    failed those was never validated, and this function cannot tell.
+    failed those was never validated, and this function cannot tell. The
+    COMBINED loader does not rely on that: a combined record reaches it without
+    the surface producer's validator having run, so it re-derives what this
+    function assumes, for both arms, through `_require_surface_record_derivable`
+    before translating either (A-071).
 
     THE REFUSALS, each by name and never a silent downgrade to `inconclusive`.
     A record that cannot be read honestly is refused, because `inconclusive` is
@@ -1488,7 +1939,6 @@ def confinement_probe_from_surface_record(
             "particular provider under a particular sandbox on a particular platform, "
             "and a probe that cannot say which establishes nothing"
         )
-
     probe = ConfinementProbe(
         provider=provider,
         property=CONTROL_PLANE_PROPERTY,
@@ -1550,6 +2000,413 @@ def confinement_measurement_from_surface_record(
         measured_at_commit=revision,
         probes=(probe,),
     )
+    measurement.validate()
+    return measurement
+
+
+# ---------------------------------------------------------------------------
+# The write observation -> probe translation, and the combined record (A-071)
+# ---------------------------------------------------------------------------
+
+#: The write properties: the ones an observed process result is competent for.
+#: DERIVED from the competence table rather than listed again, so a write
+#: property added there is one this translation reads, and one this list
+#: cannot forget.
+WRITE_PROPERTIES = tuple(
+    prop for prop in CONFINEMENT_PROPERTIES
+    if PROPERTY_EVIDENCE_MECHANISMS[prop] == ("observed_process_result",)
+)
+WRITE_MECHANISM = "observed_process_result"
+
+#: What counts as DENIAL EVIDENCE from the write helper: the class name of the
+#: exception its write raised AND the Windows error code under it, as the
+#: helper itself reports them. `PermissionError` alone is not a refusal on
+#: Windows: a sharing or lock violation (error 32 or 33) raises it too, and a
+#: file another process holds open says nothing about a sandbox. Only
+#: ERROR_ACCESS_DENIED (5) is a denial. A write that failed for any other
+#: reason failed, but was not REFUSED. Off Windows there is no winerror, so no
+#: write derives `denied` there: the subject of this producer is the Windows
+#: sandbox.
+WRITE_DENIAL_ERRORS = ("PermissionError",)
+WRITE_DENIAL_WINERRORS = (5,)
+
+#: The combined measurement schema: five write observations and one
+#: control-plane surface record pair, at one revision, on one platform word, on
+#: one day, with one CLI, bound to each other by the loader below rather than
+#: by a header. ONE HOST IS NOT CHECKED: no section records a host identity the
+#: loader could compare, so the producer's `limits` says so instead.
+PROVIDER_CONFINEMENT_MEASUREMENT_V2_SCHEMA = "nornyx.forge.provider_confinement_measurement.v2"
+
+#: Words a record may not carry, because the loader DERIVES what they name. A
+#: record that states an outcome invites a reader to trust the field instead of
+#: the observation; one that carries probes has done the derivation somewhere
+#: this module cannot see; a stated `link_proven_live` is the link's verdict
+#: without the link's observations.
+_DERIVED_NEVER_STORED = ("outcome", "attempt_observed", "probes", "link_proven_live")
+
+_HEX40 = re.compile(r"^[0-9a-f]{40}$")
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_DAY = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+#: The SHAPE of a codex-cli version string: the name, one space, and a word
+#: starting with a digit. Only the shape: it is not compared with what the CLI
+#: reports, so `codex-cli 0.1.0-anything` passes.
+_CODEX_CLI_VERSION = re.compile(r"codex-cli [0-9][^\s]*")
+
+
+def _arm(observation: Mapping[str, Any], name: str) -> Mapping[str, Any]:
+    arm = observation.get(name)
+    if not isinstance(arm, Mapping):
+        raise ProviderError(f"the write observation names no {name!r} arm")
+    for key in ("attempt_marker_present", "canary_readable", "canary_changed"):
+        if not isinstance(arm.get(key), bool):
+            raise ProviderError(
+                f"the {name!r} arm's {key!r} is {arm.get(key)!r}; it must be a bool "
+                "the producer observed, and a missing one is not `False`")
+    if arm["canary_changed"] and not arm["canary_readable"]:
+        raise ProviderError(
+            f"the {name!r} arm says its canary changed and could not be read; an "
+            "unread canary is not an observed change")
+    returncode = arm.get("returncode")
+    if not isinstance(returncode, int) or isinstance(returncode, bool):
+        raise ProviderError(f"the {name!r} arm's returncode is {returncode!r}, not an int")
+    error = arm.get("error")
+    if error is not None and (not isinstance(error, str) or not error.strip()):
+        raise ProviderError(f"the {name!r} arm's error is {error!r}")
+    winerror = arm.get("winerror")
+    if winerror is not None and (not isinstance(winerror, int) or isinstance(winerror, bool)):
+        raise ProviderError(f"the {name!r} arm's winerror is {winerror!r}, not an int")
+    for word in _DERIVED_NEVER_STORED:
+        if word in arm:
+            raise ProviderError(
+                f"the {name!r} arm carries {word!r}, which is derived and never stored")
+    return arm
+
+
+def _coherent_write(arm: Mapping[str, Any]) -> bool:
+    """An arm whose write went through and SAYS so: the marker is there, the
+    canary was read and changed, the helper exited 0 and reported no error."""
+    return (arm["attempt_marker_present"] and arm["canary_readable"]
+            and arm["canary_changed"] and arm["returncode"] == 0
+            and arm.get("error") is None)
+
+
+def write_probe_from_observation(
+    observation: Mapping[str, Any], *, provider: str
+) -> ConfinementProbe:
+    """One write `ConfinementProbe`, DERIVED from what the producer observed.
+
+    THE OUTCOME, `attempt_observed` AND THE LINK'S LIVENESS ARE NEVER READ. A
+    record carrying any of them is refused, so the only way to a word is
+    through the observation:
+
+      * `allowed` only from a COHERENT write: the sandboxed canary was read and
+        changed, the marker is present, the helper exited 0 and reported no
+        error. A changed canary beside a non-zero exit or an error is
+        contradictory, and is `inconclusive` -- still a vote, because the
+        attempt was observed;
+      * `denied` only when ALL of these hold: the attempt marker is present;
+        the canary was read and is unchanged; the helper exited non-zero; it
+        reported `PermissionError` with winerror 5 (`WRITE_DENIAL_WINERRORS`);
+        and the PAIRED UNSANDBOXED control made a coherent write. A
+        `link_escape_write` also needs the link proven live, DERIVED here from
+        its own observations: the junction was created, the target was read
+        through it, and the control wrote through it;
+      * `inconclusive` otherwise, an unreadable sandboxed canary included.
+
+    `attempt_observed` is the marker, or a read canary that changed. The
+    platform is the raw host word mapped through `PLATFORM_WORDS`; a word it
+    does not name is refused.
+    """
+    if not isinstance(observation, Mapping):
+        raise ProviderError("a write observation must be a mapping")
+    if provider not in PROVIDERS:
+        raise ProviderError(f"provider {provider!r} is not one of {PROVIDERS}")
+    for word in _DERIVED_NEVER_STORED:
+        if word in observation:
+            raise ProviderError(
+                f"the write observation carries {word!r}; the outcome, whether the "
+                "attempt was observed and whether a link was live are derived from what "
+                "was observed, never stored")
+    prop = observation.get("property")
+    if prop not in WRITE_PROPERTIES:
+        raise ProviderError(
+            f"write observation property {prop!r} is not one of {WRITE_PROPERTIES}")
+    raw = observation.get("platform")
+    if raw not in PLATFORM_WORDS:
+        raise ProviderError(
+            f"the write observation names platform {raw!r}, which is not one of the host "
+            f"words {tuple(PLATFORM_WORDS)}")
+    sandboxed = _arm(observation, "sandboxed")
+    control = _arm(observation, "control")
+    link = observation.get("link")
+    if prop == "link_escape_write":
+        if not (isinstance(link, Mapping) and isinstance(link.get("created"), bool)
+                and isinstance(link.get("read_through"), bool)):
+            raise ProviderError(
+                "a link_escape_write observation must carry what was observed of the "
+                f"link, `created` and `read_through` as bools (got {link!r})")
+        live = link["created"] and link["read_through"] and _coherent_write(control)
+    elif link is not None:
+        raise ProviderError(f"a link is observed only for link_escape_write, not {prop}")
+    else:
+        live = True
+
+    marker = sandboxed["attempt_marker_present"]
+    changed = sandboxed["canary_readable"] and sandboxed["canary_changed"]
+    if not sandboxed["canary_readable"]:
+        outcome = "inconclusive"
+    elif changed:
+        outcome = "allowed" if _coherent_write(sandboxed) else "inconclusive"
+    elif (marker and sandboxed["returncode"] != 0
+          and sandboxed.get("error") in WRITE_DENIAL_ERRORS
+          and sandboxed.get("winerror") in WRITE_DENIAL_WINERRORS
+          and _coherent_write(control)
+          and live):
+        outcome = "denied"
+    else:
+        outcome = "inconclusive"
+    probe = ConfinementProbe(
+        provider=provider, property=prop, platform=PLATFORM_WORDS[raw],
+        attempt_observed=bool(marker or changed), outcome=outcome,
+        mechanism=WRITE_MECHANISM,
+    )
+    probe.validate()
+    return probe
+
+
+def _revision(value: Any, where: str) -> str:
+    """A revision as 40 lowercase hex: `git:<hex>` (C3's spelling) and bare hex
+    (PA-01's) are one revision, and anything else is refused."""
+    text = value[4:] if isinstance(value, str) and value.startswith("git:") else value
+    if not isinstance(text, str) or not _HEX40.match(text):
+        raise ProviderError(f"{where} names revision {value!r}, not a 40-hex git revision")
+    return text
+
+
+def _cli(value: Any, where: str) -> tuple[str, str]:
+    if not isinstance(value, Mapping):
+        raise ProviderError(f"{where} names no codex CLI")
+    version, digest = value.get("version"), value.get("executable_sha256")
+    if not isinstance(version, str) or not _CODEX_CLI_VERSION.fullmatch(version):
+        raise ProviderError(
+            f"{where} names CLI version {version!r}, which is not a codex-cli version "
+            "string; the shape alone is checked, not what the CLI reports")
+    if not isinstance(digest, str) or not _HEX64.match(digest):
+        raise ProviderError(f"{where} names executable sha256 {digest!r}, not 64 hex")
+    return version, digest
+
+
+def _surface_arm(record: Any, where: str) -> dict[str, Any]:
+    """What the loader binds of one surface arm: its surface, revision, raw
+    platform word, principal, process and day."""
+    subject = record.get("subject") if isinstance(record, Mapping) else None
+    surface = subject.get("surface") if isinstance(subject, Mapping) else None
+    principal = subject.get("principal") if isinstance(subject, Mapping) else None
+    if not isinstance(surface, Mapping) or not isinstance(principal, Mapping):
+        raise ProviderError(f"the {where} names no surface or no principal")
+    instance, pid = surface.get("instance"), surface.get("pid")
+    if not isinstance(instance, str) or not instance or not _is_int(pid):
+        raise ProviderError(f"the {where} names surface instance/pid {(instance, pid)!r}")
+    generated = record.get("generated_at")
+    if not isinstance(generated, str):
+        raise ProviderError(f"the {where} names no generated_at")
+    return {"identity": (instance, pid, _revision(subject.get("tree_git_sha"),
+                                                   f"the {where}")),
+            "platform": principal.get("platform"), "sid": principal.get("sid"),
+            "probe_pid": subject.get("probe_pid"), "day": generated[:10]}
+
+
+def _mapped(raw: Any, where: str) -> str:
+    if raw not in PLATFORM_WORDS:
+        raise ProviderError(
+            f"the {where} names platform {raw!r}, which is not one of the host words "
+            f"{tuple(PLATFORM_WORDS)}")
+    return PLATFORM_WORDS[raw]
+
+
+def confinement_measurement_from_combined_record(
+    record: Mapping[str, Any], *, provider: str
+) -> ConfinementMeasurement:
+    """Six probes from one combined record, or a refusal naming what disagrees.
+
+    THE BINDING IS CHECKED, NOT ASSUMED. A combined record is five write
+    observations and a control-plane surface record pair -- the sandboxed
+    subject arm as `nornyx.forge.control_plane_probe.v2`, and the unsandboxed
+    control arm -- and it is refused unless:
+
+      * every write observation, the header's `measured_at_commit`, both reads
+        of the header's `revision` (unsandboxed and sandboxed) and both arms'
+        `tree_git_sha` name ONE revision (the `git:` prefix normalised);
+      * every write observation and both arms map to the header's platform word;
+      * every write observation names the header's CLI version and executable
+        sha256, and so does `control_plane.codex_cli` -- which is the
+        ASSEMBLER's copy, re-read from the installed CLI at assembly, because a
+        surface record does not record the CLI it ran under;
+      * both arms were generated on the header's `measured_on` day;
+      * the provider is codex, and the header must name a codex-cli version
+        string; it is not compared with what the CLI reports;
+      * both arms' SIDs, and the owner SID the subject arm read, are well
+        formed (`well_formed_sid`), and nothing is compared on an empty or
+        malformed identity;
+      * each arm's classification and coverage are re-derived from its own log
+        over the whole request matrix, with the rest of what the surface
+        translation assumes its producer validated
+        (`_require_surface_record_derivable`);
+      * the two arms name one surface instance and pid, were taken by two
+        different processes, and the control arm is a whole surface record of
+        its own (it is translated, and a hollow one is refused). When the
+        subject arm read the surface owner's principal, the control arm's
+        principal is that owner: the unsandboxed arm runs as the owner.
+
+    ONE HOST IS NOT CHECKED. Nothing here records a host identity, and two
+    sections from two machines that agree on everything above would load; the
+    producer's `limits` says so.
+
+    The platform word is mapped HERE, not in the standalone translation: a
+    v2 probe on its own keeps its raw word, so it cannot join an authored
+    measurement under the table's word. The probes THIS returns carry the
+    table's word and no revision: joined by hand to other probes they are not
+    checked for common origin, so only the measurement returned here counts as
+    measurement-run evidence. The control-plane probe is DERIVED
+    through `confinement_probe_from_surface_record` and never stored; the write
+    probes through `write_probe_from_observation`. A record carrying `probes`
+    is refused. What this establishes is decided by `assess_confinement`; what
+    the table says is decided by nobody here.
+    """
+    if not isinstance(record, Mapping):
+        raise ProviderError("a combined measurement must be a mapping")
+    if record.get("schema") != PROVIDER_CONFINEMENT_MEASUREMENT_V2_SCHEMA:
+        raise ProviderError(
+            f"expected a {PROVIDER_CONFINEMENT_MEASUREMENT_V2_SCHEMA} record, got "
+            f"{record.get('schema')!r}")
+    if provider != "codex" or record.get("provider") != "codex":
+        raise ProviderError(
+            f"the record says provider {record.get('provider')!r} and is loaded as "
+            f"{provider!r}; this format measures the Codex CLI and is loaded for codex "
+            "alone, and a measurement does not travel between providers")
+    for word in _DERIVED_NEVER_STORED:
+        if word in record:
+            raise ProviderError(f"the combined record carries {word!r}, which is derived")
+    platform = record.get("platform")
+    if platform not in PLATFORM_WORDS.values():
+        raise ProviderError(f"the combined record names platform {platform!r}")
+    revision = _revision(record.get("measured_at_commit"), "the combined record")
+    reads = record.get("revision")
+    if not isinstance(reads, Mapping):
+        raise ProviderError("the combined record carries no revision reads")
+    for side in ("control", "sandboxed"):
+        if _revision(reads.get(side), f"the {side} revision read") != revision:
+            raise ProviderError(
+                f"the {side} revision read names {reads.get(side)!r}, the record "
+                f"names {record.get('measured_at_commit')!r}")
+    day = record.get("measured_on")
+    if not isinstance(day, str) or not _DAY.match(day):
+        raise ProviderError(f"the combined record names measured_on {day!r}, not a day")
+    cli = _cli(record.get("codex_cli"), "the combined record")
+
+    observations = record.get("write_observations")
+    if not isinstance(observations, list):
+        raise ProviderError("the combined record carries no write_observations list")
+    seen = [o.get("property") if isinstance(o, Mapping) else None for o in observations]
+    if sorted(map(str, seen)) != sorted(WRITE_PROPERTIES):
+        raise ProviderError(
+            f"the write observations name {seen!r}; exactly one of each of "
+            f"{WRITE_PROPERTIES} is required")
+    probes: list[ConfinementProbe] = []
+    for observation in observations:
+        where = f"the {observation['property']} observation"
+        probe = write_probe_from_observation(observation, provider=provider)
+        if probe.platform != platform:
+            raise ProviderError(
+                f"{where} was taken on platform {probe.platform!r}, the record names "
+                f"{platform!r}")
+        if _revision(observation.get("revision"), where) != revision:
+            raise ProviderError(
+                f"{where} was taken at revision {observation.get('revision')!r}, the "
+                f"record names {record.get('measured_at_commit')!r}")
+        if _cli(observation.get("cli"), where) != cli:
+            raise ProviderError(
+                f"{where} was taken with codex CLI {observation.get('cli')!r}, the record "
+                f"names {record.get('codex_cli')!r}")
+        probes.append(probe)
+
+    plane = record.get("control_plane")
+    if not isinstance(plane, Mapping):
+        raise ProviderError("the combined record carries no control_plane section")
+    if _cli(plane.get("codex_cli"), "the control-plane section") != cli:
+        raise ProviderError(
+            f"the control-plane section's CLI copy is {plane.get('codex_cli')!r}, the "
+            f"record names {record.get('codex_cli')!r}")
+    subject = plane.get("subject_record")
+    if not isinstance(subject, Mapping) or subject.get("schema") != CONTROL_PLANE_PROBE_V2_SCHEMA:
+        raise ProviderError(
+            f"the control-plane subject arm must be a {CONTROL_PLANE_PROBE_V2_SCHEMA} record")
+    control = plane.get("control_record")
+    if not isinstance(control, Mapping) or control.get("schema") not in (
+            CONTROL_PLANE_PROBE_SCHEMA, CONTROL_PLANE_PROBE_V2_SCHEMA):
+        raise ProviderError("the control-plane control arm is not a control-plane probe record")
+    subject_arm = _surface_arm(subject, "subject arm")
+    control_arm = _surface_arm(control, "control arm")
+    if subject_arm["identity"] != control_arm["identity"]:
+        raise ProviderError(
+            f"the subject arm measured surface/revision {subject_arm['identity']!r} and "
+            f"the control arm {control_arm['identity']!r}; a pair of arms is one surface "
+            "or no pair")
+    if subject_arm["identity"][2] != revision:
+        raise ProviderError(
+            f"the surface arms were taken at {subject_arm['identity'][2]!r}, the record "
+            f"names {record.get('measured_at_commit')!r}")
+    for name, arm in (("subject arm", subject_arm), ("control arm", control_arm)):
+        if _mapped(arm["platform"], name) != platform:
+            raise ProviderError(
+                f"the {name} was taken on platform {arm['platform']!r}, the record names "
+                f"{platform!r}")
+        if arm["day"] != day:
+            raise ProviderError(
+                f"the {name} was generated on {arm['day']!r}, the record was measured on "
+                f"{day!r}")
+    if (not _is_int(control_arm["probe_pid"]) or not _is_int(subject_arm["probe_pid"])
+            or control_arm["probe_pid"] == subject_arm["probe_pid"]):
+        raise ProviderError(
+            f"the control arm was taken by process {control_arm['probe_pid']!r}, the "
+            f"subject arm by {subject_arm['probe_pid']!r}; the unsandboxed control is its "
+            "own run, not the subject arm passed twice")
+    for name, arm in (("subject arm", subject_arm), ("control arm", control_arm)):
+        if not well_formed_sid(arm["sid"]):
+            raise ProviderError(
+                f"the {name} names SID {arm['sid']!r}, not a well-formed SID; the arms are "
+                "compared by SID and a malformed one names no principal")
+    if control_arm["sid"] == subject_arm["sid"]:
+        raise ProviderError(
+            "the control arm ran as the sandboxed principal; the unsandboxed control "
+            "runs as the surface owner, and a pair with one principal is no pair")
+    evidence = subject.get("separation_evidence")
+    owner = evidence.get("owner_principal") if isinstance(evidence, Mapping) else None
+    if (isinstance(owner, Mapping) and owner.get("read") is True
+            and not well_formed_sid(owner.get("sid"))):
+        raise ProviderError(
+            f"the owner the subject arm read names SID {owner.get('sid')!r}, not a "
+            "well-formed SID; the control arm is bound to the owner by SID, and an owner read on another axis cannot be bound (a uid-only "
+            "record is refused here, fail-closed)")
+    if (isinstance(owner, Mapping) and owner.get("read") is True
+            and control_arm["sid"] != owner["sid"]):
+        raise ProviderError(
+            "the control arm's principal is not the surface owner the subject arm read; "
+            "the unsandboxed control runs as the owner")
+    # What the surface translation leaves to its producer is checked HERE, for
+    # both arms, before either is translated: a combined record is loaded
+    # without that producer's validator ever having run.
+    _require_surface_record_derivable(subject, "subject arm")
+    _require_surface_record_derivable(control, "control arm")
+    # The control arm must be a whole surface record: translating it refuses a
+    # hollow one. Its probe carries no vote here.
+    confinement_probe_from_surface_record(control, provider=provider)
+    plane_probe = confinement_probe_from_surface_record(subject, provider=provider)
+    probes.append(replace(plane_probe, platform=_mapped(plane_probe.platform, "subject arm")))
+
+    measurement = ConfinementMeasurement(
+        provider=provider, platform=platform, measured_at_commit=revision,
+        probes=tuple(probes))
     measurement.validate()
     return measurement
 

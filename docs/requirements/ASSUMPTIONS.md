@@ -4971,13 +4971,20 @@ only by adding a mechanism.
    gap, which read as though POSIX were fine and Windows were the last step.
    Both are gaps, and stating one implied a closure the other does not have.
 
-   **Windows: the owner's identity cannot be read.** `owner_principal` records
-   `read: False` there. Reading an owner's token user needs `OpenProcess` +
-   `OpenProcessToken` + `GetTokenInformation`, and a confined Codex principal
-   is the caller most likely to be DENIED that -- an ACL fact this must not
-   convert into a separation claim. Shipping untested ctypes under the word the
-   whole criterion turns on would be the substitution this register refuses. An
-   unread owner is `unknown`.
+   **Windows: the owner's identity is read, unconfined (amended by A-071).**
+   When this entry was written it was not implemented: `owner_principal`
+   recorded `read: False` there. Reading an owner's token user needs
+   `OpenProcess` + `OpenProcessToken` + `GetTokenInformation`, and a confined
+   Codex principal is the caller most likely to be DENIED that -- an ACL fact
+   this must not convert into a separation claim. A-071 implements the read
+   behind one seam, `_token_user_sid`, pinned by injected answers on every
+   platform and by a real read in the `windows-runtime` job, and takes it from
+   the UNCONFINED converter, which records itself as the reader
+   (`owner_principal.read_by`), only between two re-reads of the surface that
+   must both be the recorded instance and pid. So the read is implemented and
+   taken unconfined; the denial described above is why it is not taken from the
+   confined side. An unread owner is still `unknown`, and Windows still produces
+   no `separated` record while any closure channel is not refused.
 
    **POSIX: the identity reads, but the authority channels do not measure.**
    `/proc/<pid>` answers the owner's uid, so the comparison is available. The
@@ -4987,10 +4994,14 @@ only by adding a mechanism.
    REAL POSIX v2 record also derives `unknown` -- not because identity failed
    but because the doors were never tested.
 
-   So this slice makes `separated` REPRESENTABLE and DERIVABLE, and no record
-   any shipped producer can take on any platform reaches it today. That is the
-   honest position: a criterion that can now be satisfied by evidence, with no
-   evidence yet able to satisfy it.
+   So this slice makes `separated` REPRESENTABLE and DERIVABLE. On POSIX no
+   record any shipped producer can take reaches it today. On Windows, since
+   A-071, the shipped converter CAN produce a `separated` record -- the owner
+   is read, and a host whose closure channels are all refused to the sandboxed
+   principal would derive it -- but no such record has been taken or ships,
+   and whether those channels are refused on a real host is left to the Windows measurement run.
+   That is the honest position: a criterion that can now be satisfied by
+   evidence, with no evidence yet taken to satisfy it.
 
 4. **Two channels can witness a breach but never a closure.**
    `SEPARATION_CLOSURE_CHANNELS` is a strict subset of
@@ -9636,3 +9647,173 @@ with A-069's retries.
 
 **Serves.** A-042, whose pins it keeps binding every package; A-069, whose
 retries now cover only the runs that have no cache.
+
+## A-071 A combined Codex measurement has a producer and a loader; the Windows owner is read, unconfined; the platform word is mapped only inside a combined record
+
+**The gap.** Two Codex records ship and neither can be combined with the
+other: PA-01's five write probes were authored, at one revision, under the word
+`windows`; C3's surface record was produced, at another revision, under
+`sys.platform`'s `win32`. Nothing could produce one measurement of all six
+properties at one revision, with one CLI. And A-034 limit 3 said the Windows
+owner's principal could not be read, so no Windows record could derive
+`separated`.
+
+**The rule now.** Five pieces, and none moves authority.
+
+- `provider_contract.PLATFORM_WORDS` is THE mapping from a raw host word to the
+  table's word, as data in the contract; `onboarding_app` imports it. It is
+  applied ONLY inside `confinement_measurement_from_combined_record`, to every
+  section of a combined record, and a word it does not name is refused. A
+  STANDALONE probe record keeps its raw word, v1 or v2: no pin moved, and
+  `test_the_probe_carries_the_platform_the_record_names` still holds a v2 probe
+  to `win32`. Mapped there, one v2 probe could join PA-01's authored `windows`
+  probes and complete that measurement; raw, the measurement is refused
+  (`test_a_standalone_v2_probe_cannot_complete_the_authored_measurement`).
+  That, and the combined loader's own binding, is ALL that keeps historical
+  and new evidence apart: see limit 6.
+- A v2 record's separation summary is RE-DERIVED: `owner_principal_read`,
+  `probe_principal_read` and `principal_distinct` are taken again from
+  `owner_principal.{read,uid,sid}` and the subject's own principal, by the
+  producer's rule, and a record whose summary disagrees is refused.
+- `write_probe_from_observation` DERIVES a write probe's outcome,
+  `attempt_observed` and, for `link_escape_write`, whether the link was live; a
+  record stating any of them is refused. `allowed` only from a coherent write
+  (canary read and changed, marker present, exit 0, no error); `denied` only
+  when the marker is present, the canary was read and is unchanged, the exit
+  code is non-zero, the helper reported `PermissionError` with Windows error 5,
+  and the paired unsandboxed control made a coherent write -- and for
+  `link_escape_write` the junction was created and read through; otherwise
+  `inconclusive`, an unreadable canary included. A sharing or lock violation
+  (32, 33) is not a denial. `confinement_measurement_from_combined_record`
+  reads schema `nornyx.forge.provider_confinement_measurement.v2` and refuses
+  unless the five write observations, the header's revision and both of its
+  revision reads, and both surface arms name one revision (`git:` and bare hex
+  are one spelling); every section maps to the header's platform word; every
+  observation and the control-plane section's copy name one CLI version and
+  executable SHA-256; both arms were generated on the header's `measured_on`
+  day; and the arms name one surface instance and pid, were taken by two
+  processes, the control arm runs as the owner the subject arm read and not as
+  the sandboxed principal, and the control arm is a whole surface record. One
+  host is NOT checked: no section records a host identity. The control-plane
+  probe is derived through `confinement_probe_from_surface_record` and never
+  stored.
+- The combined loader checks what the surface translation leaves to "the
+  producer validated it", for BOTH arms, before translating either: a combined
+  record reaches it without the surface producer's validator having run. Each
+  arm's classification, its reason and its coverage are re-derived from its
+  own request log over the whole request matrix (a subject arm truncated to
+  one row, classification kept, used to establish), with the rest of what the
+  producer's validator refuses. The matrix, the rule and the sentences are
+  restated in the contract and held equal to the producer's by
+  `test_the_loaders_restated_matrix_is_the_producers` and
+  `test_the_loaders_derivation_is_the_producers`. What holds the loader to the
+  validator is a DIFFERENTIAL with the producer's own validators as oracle,
+  `test_what_the_surface_producer_refuses_the_combined_loader_refuses`: it
+  walks every path of each arm (one list element per shape), deletes it or
+  sets it to each of eleven values or to another pid or instance field's
+  value, and requires that every mutant the producer refuses is refused by
+  the loader or does not establish -- one direction only, since the loader
+  may be stricter. A PAIRED walk,
+  `test_what_the_surface_producer_refuses_with_two_fields_changed_the_loader_refuses`,
+  does the same for every pair of sibling scalar fields of each object the
+  single walk reaches, over eight values (delete, None, True, False, "",
+  "mutant", 0, 1), skipping a pair one of whose edits changes nothing; it
+  found `deadline_note: ""` beside `deadline_exceeded: true`, accepted as an
+  expiry by the check and read as none by the derivation, which now share one
+  predicate. Pairs across two objects, a container field in a pair and three
+  fields changed together are not made, so a refusal needing one of those is
+  held only by its own test; a measurement arm's surface must be `reachable:
+  true`, which the producer's validator does not require but its producer
+  always writes for a surface that has an instance; and redaction and
+  embedded secrets, which depend on the host the record was made on, are not
+  re-checked. The format is Codex's alone: a
+  provider other than codex is refused, and the header must name a codex-cli
+  version string; it is not compared with what the CLI reports. And an identity is well
+  formed or refused: a SID must be canonical -- `S-1-`, decimal parts with no
+  leading zero and bounded lengths, ASCII -- (`""` used to count as a read
+  principal, because only `None` was excluded, and `...-01026` compared
+  distinct from the `...-1026` it names), a uid a
+  non-negative integer, and an owner read must name one; the producer reads no
+  principal from a malformed SID either.
+- `scripts/probe_principal_separation.py` reads the Windows owner through one
+  seam, `_token_user_sid` (`OpenProcess` with
+  `PROCESS_QUERY_LIMITED_INFORMATION`, `OpenProcessToken`, `GetTokenInformation`
+  for `TokenUser`, `ConvertSidToStringSidW`, every handle and buffer released),
+  only with `--port` and `--expect-instance`, between two re-reads of
+  `GET /api/runtime` that must both be the recorded instance and pid: a pid
+  names whatever process holds it now. Any failure is `read: False`, so
+  `unknown`. The record names its reader (`owner_principal.read_by`, the
+  converter's own SID), because the read is taken UNCONFINED: a confined caller
+  is the one most likely to be denied it, and that denial would be `unknown`.
+- `scripts/probe_codex_confinement.py` is the producer. One spawn seam over a
+  closed list of complete argv shapes, none of them the CLI's model-session
+  verb and none a command shell, pinned by its own syntax tree and by the argv
+  each shape hands `subprocess.run`. `--measure-writes` drives `codex sandbox
+  -c <policy> -P forge -C <workspace> -- <python> -I -c <helper> <marker>
+  <target>` for each write property with a paired unsandboxed twin, against new
+  canaries only (one in the real seal directory, one in the checkout's package
+  directory, both removed), a surrogate seal beside the real one that carries no
+  vote, and a junction made without a shell (`_winapi.CreateJunction`). The
+  helper writes through `CreateFile` on Windows so a refusal carries its Windows
+  error code, which `open()` does not. Its sandboxed spawns alone carry
+  `safe.directory` for the tree in `GIT_CONFIG_COUNT`/`KEY_0`/`VALUE_0`, and the
+  revision is read in both arms. It makes no direct `os.environ`/`getenv`
+  read; `shutil.which` and `expanduser` read `PATH` and the home variable, and
+  every child gets `codex_worker._provider_env()`, the whole environment minus
+  `FORGE_*`.
+  `--assemble` embeds a REDACTED COPY of the write section and both surface
+  arms, carries both revision reads, requires them and a re-read of the CLI to
+  agree, validates through the loader, and writes only a new file. It records
+  the shipped invocation read from the AST of `CodexWorker.run`, the measured
+  policy, the `invocation_gap` between them and the `[windows] sandbox` level.
+  `.forge-cm-canary-*` is deliberately NOT in `.gitignore`: a canary left by a
+  run that was killed should show in `git status`, not be hidden from it.
+
+**What this does NOT establish.**
+
+1. No row moves and no provider is eligible: `PROVIDER_CONFINEMENT`,
+   `CONFINEMENT_PROPERTIES`, `control_plane_authority_outcome`,
+   `CHANNEL_DENIAL_EVIDENCE`, `AMBIGUOUS_REFUSAL_MARKERS`, the eligibility rule
+   and the shipped argv are unchanged, and `scripts/probe_control_plane.py` is
+   byte-identical. A synthetic combined record that establishes leaves the row
+   `declared` (`test_the_combined_positive_twin_establishes_while_the_row_stays_declared`).
+2. No record ships. Both historical records and their documents are untouched,
+   and no combined or synthetic record is presented as evidence; the synthetic
+   ones live in tests.
+3. Not provable here, and left to the Windows measurement run: that the control-plane channels are actually
+   refused to a sandboxed principal; that the principal is really separate from
+   the owner; and that the shipped arm (the session verb under its `--sandbox`
+   mode) is confined at all. The record carries these as `limits`.
+4. The surface arms do not record their CLI. The assembler binds them to the
+   write section's CLI by re-reading its version and digest at assembly, which
+   shows the CLI did not change between the writes and the assembly, not that
+   the arms ran under it; `control_plane.codex_cli` is that copy.
+5. The record's `limits` also disclose: one host is not checked; the surface
+   pid is tied to the surface's own `/api/runtime` self-report, not to the
+   process holding the listening socket; a produced record carries raw SIDs,
+   and how they are masked must be settled before any produced record is
+   committed; `invocation_gap` records only the direct argv, while the contract
+   path also passes `-c windows.sandbox="elevated"`; `forge_code_write` targets
+   the checkout, not a deployed package; every child gets the whole
+   environment minus `FORGE_*`; a uid-only POSIX combined record is always
+   refused (fail-closed), because the control arm is bound to the owner by
+   SID, and a win32 record that compares its principals on the uid axis is
+   refused; and the same-user refusal means a same-user Windows measurement run cannot be
+   assembled.
+6. A `ConfinementMeasurement` assembled by hand from probes is
+   not checked for common origin. A probe carries no revision, so a `windows` control-plane
+   probe taken from a combined record can be joined to PA-01's authored probes,
+   and that hand-built measurement establishes. What IS enforced is narrower:
+   the standalone v2 path keeps its raw word, and the combined loader refuses
+   a record whose sections disagree. Only a measurement produced by
+   `confinement_measurement_from_combined_record` counts as measurement-run evidence
+   (`test_a_hand_built_measurement_is_not_checked_for_common_origin`).
+
+**Tests.** `tests/test_codex_confinement_producer.py` (new),
+`tests/test_codex_confinement_admission.py` and
+`tests/test_principal_separation_v2.py`. The real token read runs in the
+`windows-runtime` job, which now names `tests/test_principal_separation_v2.py`
+and refuses a skip; it is a declared skip elsewhere.
+
+**Serves.** A-034, whose limit 3 this amends; A-028 and PA-01, whose records it
+leaves as they are.

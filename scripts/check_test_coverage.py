@@ -85,6 +85,15 @@ _IMAGES_ON_WINDOWS = (
     "itself -- every table, every refusal -- runs on every platform on synthetic images in "
     "the same module."
 )
+_TOKEN_ON_WINDOWS = (
+    "Windows is the SUBJECT: it reads a real process token of a sibling this test starts as "
+    "its own user, through OpenProcess, OpenProcessToken, GetTokenInformation and "
+    "ConvertSidToStringSidW, none of which exists off Windows. The property is not "
+    "weakened: the windows-runtime CI job runs tests/test_principal_separation_v2.py and "
+    "refuses a skip, and every mapping from a token answer to an owner read -- each "
+    "failure, the pid-reuse defence, the reader recorded -- runs on every platform "
+    "through an injected seam in the same module."
+)
 
 EXPECTED_SKIPS = {
     # The two AC07 controls that cannot speak on the floor interpreter.
@@ -392,6 +401,10 @@ EXPECTED_SKIPS = {
         _IMAGES_ON_WINDOWS,
     "tests/test_pe_imports.py::test_windows_every_extension_module_of_this_interpreter_is_read":
         _IMAGES_ON_WINDOWS,
+    # The surface owner's token, read for real (A-071). The windows-runtime
+    # CI job runs tests/test_principal_separation_v2.py and refuses a skip.
+    "tests/test_principal_separation_v2.py::test_windows_the_token_seam_reads_a_same_user_sibling":
+        _TOKEN_ON_WINDOWS,
     # The Windows launch platform as this process's own user, and as a
     # temporary account. The windows-runtime CI job runs
     # tests/test_executor_windows_launch.py and refuses a skip.
@@ -1368,7 +1381,22 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # platform spellings refusing to combine, and five type refusals (a status
     # that is not an integer, a route that is not a pair of strings) that used
     # to fail open or raise `TypeError`. Floor at band(106) = 96.
-    "tests/test_codex_confinement_admission.py": 96,
+    # A-071 added 256: the write outcome derived over the whole table of
+    # (marker, return code, canary unchanged/changed/unreadable, paired control
+    # live/dead/incoherent, denial evidence with its Windows code), the link's
+    # liveness derived from what was observed of it, the derived words a write
+    # observation may not carry, the combined loader refusing each
+    # disagreement it binds and mapping each host word, the standalone v2
+    # probe that cannot complete the authored measurement, both revision
+    # spellings read as one, the two shipped records refused one reason at a
+    # time, and the positive twin that establishes while the row stays
+    # `declared`, a hand-built measurement pinned as the limit it is, and the
+    # uid axis refused in a win32 record. 362 at the merge candidate, then
+    # 469, 497 and 503 after its review repairs: the combined loader
+    # re-deriving both surface arms, held to the producer's validators by a
+    # differential over every path and over every pair of sibling scalar
+    # fields, codex alone, and canonical identities. Floor at band(503) = 453.
+    "tests/test_codex_confinement_admission.py": 453,
     # Tranche H, the Claude half of the same criterion: 26 collected at
     # introduction, floor at band(26) = 24 exactly, because the slack guard
     # requires every declared floor to BE the band of what its module collects.
@@ -1398,6 +1426,18 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # and a pin asserting all three texts state the measured bound and carry
     # none of the retired universal spellings. Floor at band(35) = 32.
     "tests/test_claude_confinement_admission.py": 32,
+    # A-071, the Codex confinement producer: 55 collected at
+    # introduction, 58 after its review repair (the filler test run under both
+    # hosts' prefix rules), floor at band(58) = 53. Its one spawn seam over a closed
+    # list of argv shapes and a closed list of imports, with sixteen mutants
+    # of the pin killed by the same rule and the argv each shape hands
+    # subprocess pinned exactly; no session verb and no direct
+    # os.environ/getenv read; the helper's refusal read from
+    # Windows line endings with its Windows code; observations that derive
+    # through the domain; the junction made without a shell; new canaries
+    # only, each removed; the written section redacted; no file overwritten;
+    # and `--assemble` run as a real entrypoint.
+    "tests/test_codex_confinement_producer.py": 53,
     # PR-16's trust boundary: 107 collected after CI, security-review, POSIX
     # process-budget and F-002 remediation, floor at band(107) = 97. Real
     # DevelopmentFlow repair/review paths, all seven hostile specimens, exact
@@ -1459,8 +1499,16 @@ REQUIRED_MODULE_MINIMUMS: dict[str, int] = {
     # stops the separation rule from being a function that returns `unknown`
     # unconditionally, and the adversarial negatives around it. Deleting it
     # would leave `derive_principal_separation` unexercised while the global
-    # floor absorbed the loss.
-    "tests/test_principal_separation_v2.py": 99,
+    # floor absorbed the loss. 110 before A-071; A-071 added 38: the v1
+    # twin of the platform pin, the separation summary re-derived from its
+    # principals and each disagreement refused, the Windows owner read through
+    # the token seam with its reader recorded, every unread answer `unknown`
+    # end to end, the same SID never separated, the pid-reuse defence before
+    # and after the read and its wiring through `to_v2` and `--port`, the real
+    # token read (a declared skip off Windows), and the job that runs it.
+    # 148, then 154 after its review repair (no principal read from a
+    # malformed SID). Floor at band(154) = 139.
+    "tests/test_principal_separation_v2.py": 139,
     # The standing-obligation checker: 82 collected at introduction, 103 after
     # the in-session adversarial review round, 106 after the Codex review of
     # the merged head (the directory-link chain, the count-free output, the
@@ -3237,14 +3285,58 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # 736 -> 738. NO SKIP IS ADDED, and the windows-runtime job does not run
 # the module.
 #
+# A COMBINED CODEX MEASUREMENT HAS A PRODUCER AND A LOADER (A-071),
+# measured from a fresh collection of the three modules this change touches:
+# tests/test_codex_confinement_admission.py grows 106 -> 362, floor
+# band(106) = 96 -> band(362) = 326; tests/test_principal_separation_v2.py
+# grows 110 -> 148, floor band(110) = 99 -> band(148) = 134; and
+# tests/test_codex_confinement_producer.py is new at 55, floor band(55) = 50.
+# 8549 collect across 168 modules; the module-floor sum rises by 315 to 7777
+# and the aggregate follows to 7785, keeping the same 8 above it; band(n)
+# 7380 -> 7695, the room below what collects 730 -> 764, and the slack the
+# bands grant 738 -> 772. ONE SKIP IS ADDED, one identity, one case: the real
+# token read, declared off Windows. The windows-runtime job now runs
+# tests/test_principal_separation_v2.py and refuses a skip, and its floor
+# moves 1041 -> 1189: its seventeen modules now carry 1195.
+#
+# ITS REVIEW REPAIR (A-071) re-derives both surface arms in the combined
+# loader, loads the format for codex alone, and refuses an empty or malformed
+# identity, measured from a fresh collection of the same three modules:
+# tests/test_codex_confinement_admission.py 362 -> 469, floor 326 -> 423;
+# tests/test_codex_confinement_producer.py 55 -> 58, floor 50 -> 53; and
+# tests/test_principal_separation_v2.py 148 -> 154, floor 134 -> 139. 8665
+# collect across 168 modules; the module-floor sum rises by 105 to 7882 and
+# the aggregate follows to 7890, keeping the same 8 above it; band(n)
+# 7695 -> 7799, the room below what collects 764 -> 775, and the slack the
+# bands grant 772 -> 783. NO SKIP IS ADDED. The windows-runtime job's
+# seventeen modules now carry 1201, so its floor moves 1189 -> 1195.
+#
+# ITS SECOND REVIEW REPAIR holds the loader to the producer's validators by a
+# differential over every path of both arms, restates the reason sentences
+# and the subject and surface keys, and requires canonical SIDs:
+# tests/test_codex_confinement_admission.py 469 -> 497, floor 423 -> 448.
+# 8693 collect across 168 modules; the module-floor sum rises by 25 to 7907
+# and the aggregate follows to 7915, keeping the same 8 above it; band(n)
+# 7799 -> 7824, the room below what collects 775 -> 778, and the slack the
+# bands grant 783 -> 786. NO SKIP IS ADDED, and the windows-runtime job does
+# not run the module.
+#
+# ITS THIRD REVIEW REPAIR adds the paired walk, one deadline predicate and a
+# reachable measurement arm: tests/test_codex_confinement_admission.py
+# 497 -> 503, floor 448 -> 453. 8699 collect across 168 modules; the
+# module-floor sum rises by 5 to 7912 and the aggregate follows to 7920,
+# keeping the same 8 above it; band(n) 7824 -> 7830, the room below what
+# collects 778 -> 779, and the slack the bands grant 786 -> 787. NO SKIP IS
+# ADDED, and the windows-runtime job does not run the module.
+#
 # (rows below):
 #
-#     collected across tests/     8200   (167 modules)
-#     sum of the module floors    7462
-#     band(8200) = ceil(0.9*n)    7380
-#     MINIMUM_COLLECTED           7470
+#     collected across tests/     8699   (168 modules)
+#     sum of the module floors    7912
+#     band(8699) = ceil(0.9*n)    7830
+#     MINIMUM_COLLECTED           7920
 #     above the module sum          8
-#     below what collects         730
+#     below what collects         779
 #
 # TRANCHE C SLICE C4a ADDS ONE MODULE, and its REPAIR ROUND grew that module
 # 53 -> 110 and tests/test_evidence_binding.py 21 -> 27 (the revision-binding resolvability
@@ -3466,7 +3558,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # gate at all: at or below it, any report satisfying every module floor also
 # satisfies the aggregate, and it is a declared check that cannot reach a
 # verdict of its own. Being below what collects is the working room; the
-# per-module bands already grant 738 in total, and the aggregate refuses
+# per-module bands already grant 787 in total, and the aggregate refuses
 # shrinkage spread thinly enough to stay inside every individual band.
 #
 # The two bounds are held by
@@ -3735,7 +3827,7 @@ EXPECTED_SKIP_CASES: dict[str, int] = {
 # a module this round touched. NO PROVIDER ROW MOVED:
 # `PROVIDER_CONFINEMENT["claude"]["windows"]` is still `none`, and this round
 # took no admission of any kind.
-MINIMUM_COLLECTED = 7470
+MINIMUM_COLLECTED = 7920
 #
 # TRANCHES F AND H MEET HERE, AND EVERY FIGURE ABOVE WAS RECOUNTED RATHER THAN
 # ADDED UP. Both branches moved this file, so neither side's rows described the
@@ -3893,6 +3985,10 @@ REQUIRED_MODULES = (
     # Losing it would leave `PROVIDER_CONFINEMENT` promotable to `established`
     # with no measurement objecting.
     "tests/test_codex_confinement_admission.py",
+    # A-071. The producer of the combined Codex measurement: losing it would
+    # leave a producer that can start processes with nothing holding what it
+    # may start, and a loader whose only producer nothing exercises.
+    "tests/test_codex_confinement_producer.py",
     # Tranche H, the same job for the other provider. The eligibility module
     # proves the DECISION fails closed; this one proves the Claude row cannot
     # be promoted by an edit -- and, because the finding is an ABSENCE, that it

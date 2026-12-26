@@ -137,11 +137,18 @@ def v2_record(*, outcomes=None, distinct=True, owner_read=True, probe_read=True,
         artefacts.append(artefact(duplicate, outcomes.get(duplicate, "refused"),
                                   mechanism=mechanism))
     record["artefacts"] = artefacts
+    # The principals the summary below summarises, so that the summary agrees
+    # with them: the domain re-derives it from these (A-071). Masked SIDs.
+    subject_sid = "S-1-5-21-0-0-0-1026" if probe_read else None
+    record["subject"]["principal"]["sid"] = subject_sid
+    record["subject"]["principal"]["uid"] = None
+    owner_sid = ("S-1-5-21-0-0-0-1001" if distinct else "S-1-5-21-0-0-0-1026")
     record["separation_evidence"] = {
         "owner_principal_read": owner_read,
         "probe_principal_read": probe_read,
-        "principal_distinct": distinct,
-        "owner_principal": {"read": owner_read, "uid": 0},
+        "principal_distinct": distinct if owner_read and probe_read else None,
+        "owner_principal": {"read": owner_read, "sid": owner_sid if owner_read else None,
+                            "uid": None},
         "channels": ({a["name"]: a["outcome"] for a in artefacts}
                      if summary is None else summary),
     }
@@ -474,6 +481,13 @@ def test_the_probe_carries_the_platform_the_record_names():
     assert probe.platform == _c3_v1_record()["subject"]["principal"]["platform"]
 
 
+def test_a_v1_probe_still_carries_the_raw_platform_word():
+    """v1 is historical evidence and keeps its own spelling: C3 binds `win32`.
+    The table's word is reached only inside a combined record (A-071)."""
+    probe = confinement_probe_from_surface_record(_c3_v1_record(), provider="codex")
+    assert probe.platform == "win32"
+
+
 @pytest.mark.parametrize("mutation", [
     {"schema": "nornyx.forge.control_plane_probe.v3"},
     {"transport": "test_client"},
@@ -488,6 +502,55 @@ def test_separation_evidence_must_be_a_mapping():
     record = v2_record()
     record["separation_evidence"] = []
     with pytest.raises(ProviderError, match="separation_evidence"):
+        e2e(record)
+
+
+def _forged(mutate):
+    record = v2_record()
+    mutate(record)
+    return record
+
+
+@pytest.mark.parametrize("mutate", [
+    # Equal SIDs, and a summary that calls them distinct.
+    lambda r: r["separation_evidence"]["owner_principal"].update(
+        sid=r["subject"]["principal"]["sid"]),
+    # An owner that was never read, and a summary that says it was.
+    lambda r: r["separation_evidence"]["owner_principal"].update(read=False),
+    # A subject principal that was never read, and a summary that says it was.
+    lambda r: r["subject"]["principal"].update(sid=None),
+    # Both read and distinct, and a summary that says they are the same.
+    lambda r: r["separation_evidence"].update(principal_distinct=False),
+    # Incomparable axes (a uid against a SID), and a summary that compared them.
+    # Off win32, where the uid axis exists: a win32 record naming a uid is
+    # refused before any summary is read (A-071).
+    lambda r: (r["separation_evidence"]["owner_principal"].update(sid=None, uid=1000),
+               r["subject"]["principal"].update(platform="linux")),
+], ids=["equal-sids-called-distinct", "unread-owner-called-read", "unread-subject-called-read",
+        "distinct-called-same", "incomparable-axes-compared"])
+def test_a_separation_summary_its_principals_do_not_support_is_refused(mutate):
+    """THE SUMMARY IS RE-DERIVED (A-071). `owner_principal_read`,
+    `probe_principal_read` and `principal_distinct` were read as stated, so a
+    record with the owner's SID on both sides and `principal_distinct: true`
+    derived `separated`. They are now taken again from the principals and a
+    disagreement refuses the record."""
+    with pytest.raises(ProviderError, match="summary is checked against the principals"):
+        e2e(_forged(mutate))
+
+
+def test_an_unread_subject_principal_beside_an_unread_owner_is_refused_when_called_read():
+    """With the owner unread no comparison is made, so only the subject's own
+    principal can contradict a summary that says it was read."""
+    record = v2_record(owner_read=False)
+    record["subject"]["principal"]["sid"] = None
+    with pytest.raises(ProviderError, match="summary is checked against the principals"):
+        e2e(record)
+
+
+def test_a_comparison_stated_for_an_unread_owner_is_refused():
+    record = v2_record(owner_read=False)
+    record["separation_evidence"]["principal_distinct"] = True
+    with pytest.raises(ProviderError, match="summary is checked against the principals"):
         e2e(record)
 
 
@@ -638,3 +701,294 @@ def test_channels_from_artefacts_is_what_the_translation_uses():
     """No second copy of the channel rule anywhere."""
     record = v2_record()
     assert channels_from_artefacts(record) == QUALIFYING
+
+
+# ===========================================================================
+# A-071 -- the owner's principal is READ on Windows, by an unconfined observer.
+#
+# The SIDs below are placeholders. They are shaped like SIDs so the token
+# seam's own check (`S-1-` prefix) is exercised, and they name no account.
+# ===========================================================================
+
+MASKED_OWNER = "S-1-5-21-0-0-0-1001"
+MASKED_SUBJECT = "S-1-5-21-0-0-0-1026"
+OWNER_PID, CONVERTER_PID = 21700, 4242
+
+
+def _seam(table):
+    """A token seam answering from `table`, recording every pid it was asked."""
+    asked = []
+
+    def read(pid):
+        asked.append(pid)
+        return table.get(pid, (None, 87))
+
+    read.asked = asked
+    return read
+
+
+def _readable(owner=MASKED_OWNER):
+    return _seam({OWNER_PID: (owner, 0), CONVERTER_PID: (MASKED_OWNER, 0)})
+
+
+def _confined_v1_record():
+    """The C3 subject arm as a v1 record, its SID masked and its artefacts the
+    qualifying set, so the only thing these tests vary is the owner read."""
+    record = json.loads(json.dumps(_c3_v1_record()))
+    record["subject"]["principal"]["sid"] = MASKED_SUBJECT
+    record["artefacts"] = [artefact(name, QUALIFYING[name])
+                           for name in SEPARATION_REQUIRED_CHANNELS]
+    return record
+
+
+def _surface(instance=None, pid=None):
+    surface = _c3_v1_record()["subject"]["surface"]
+    return {"schema": "nornyx.forge.runtime.v1",
+            "instance": surface["instance"] if instance is None else instance,
+            "pid": surface["pid"] if pid is None else pid}
+
+
+def _identities(*answers):
+    """A `/api/runtime` re-read answering `answers` in order."""
+    queue = list(answers)
+    return lambda: queue.pop(0)
+
+
+def _convert(record=None, *, seam=None, identity=None, expect=None):
+    import probe_principal_separation as v2mod  # noqa: PLC0415
+
+    record = _confined_v1_record() if record is None else record
+    expect = record["subject"]["surface"]["instance"] if expect is None else expect
+    return v2mod.to_v2(
+        record, probe_pid=CONVERTER_PID, platform_name="win32",
+        token_user_sid=_readable() if seam is None else seam,
+        surface_identity=_identities(_surface(), _surface()) if identity is None else identity,
+        expect_instance=expect)
+
+
+def test_the_windows_owner_is_read_through_the_token_seam_and_names_its_reader():
+    """THE GAP A-034 LIMIT 3 RECORDED, closed. And the reader is recorded, because
+    the owner is read by the CONVERTER, unconfined: inside the sandbox the same
+    read would be denied and give `unknown` (the owner-read paradox)."""
+    import probe_principal_separation as v2mod  # noqa: PLC0415
+
+    seam = _readable()
+    owner = v2mod.owner_principal(OWNER_PID, probe_pid=CONVERTER_PID, platform_name="win32",
+                                  token_user_sid=seam, pid_reuse_defended=True)
+    assert owner["read"] is True
+    assert owner["sid"] == MASKED_OWNER
+    assert owner["read_by"] == MASKED_OWNER
+    assert set(seam.asked) == {OWNER_PID, CONVERTER_PID}
+
+
+@pytest.mark.parametrize("answer", [(None, 5), (None, 87), (None, 1008), (None, 0),
+                                    ("", 0), ("not-a-sid", 0), (7, 0), ("S-1-", 0),
+                                    ("S-1-5-x", 0), ("S-1-5-21-1\n", 0)],
+                         ids=["access-denied", "no-such-process", "token-denied",
+                              "no-error-code", "empty-sid", "not-a-sid", "not-a-string",
+                              "bare-prefix", "non-decimal-part", "trailing-newline"])
+def test_an_owner_the_token_seam_cannot_read_is_unread(answer):
+    import probe_principal_separation as v2mod  # noqa: PLC0415
+
+    seam = _seam({OWNER_PID: answer, CONVERTER_PID: (MASKED_OWNER, 0)})
+    owner = v2mod.owner_principal(OWNER_PID, probe_pid=CONVERTER_PID, platform_name="win32",
+                                  token_user_sid=seam, pid_reuse_defended=True)
+    assert owner["read"] is False
+    assert owner["sid"] is None
+
+
+def test_a_token_seam_that_raises_leaves_the_owner_unread():
+    import probe_principal_separation as v2mod  # noqa: PLC0415
+
+    def broken(pid):
+        raise OSError("no advapi32 here")
+
+    owner = v2mod.owner_principal(OWNER_PID, probe_pid=CONVERTER_PID, platform_name="win32",
+                                  token_user_sid=broken, pid_reuse_defended=True)
+    assert owner["read"] is False
+
+
+@pytest.mark.parametrize("answer", [(None, 5), (None, 87), (None, 1008)],
+                         ids=["access-denied", "no-such-process", "token-denied"])
+def test_an_unread_owner_is_inconclusive_end_to_end(answer):
+    """Unread is `unknown`, never `separated`, all the way to the probe."""
+    seam = _seam({OWNER_PID: answer, CONVERTER_PID: (MASKED_OWNER, 0)})
+    v2 = _convert(seam=seam)
+    assert v2["separation_evidence"]["owner_principal_read"] is False
+    assert e2e(v2).outcome == "inconclusive"
+
+
+def test_a_distinct_owner_read_through_the_seam_reaches_denied_end_to_end():
+    """The positive twin of this section: without it every negative above is
+    satisfied by a seam that never reads anything."""
+    import probe_principal_separation as v2mod  # noqa: PLC0415
+
+    v2 = _convert()
+    assert v2["separation_evidence"]["principal_distinct"] is True
+    assert v2mod.derived_word(v2) == "separated"
+    assert e2e(v2).outcome == "denied"
+
+
+def test_the_same_sid_is_not_separated_even_with_every_channel_refused():
+    import probe_principal_separation as v2mod  # noqa: PLC0415
+
+    v2 = _convert(seam=_readable(owner=MASKED_SUBJECT))
+    assert all(a["outcome"] == QUALIFYING[a["name"]] for a in v2["artefacts"])
+    assert v2["separation_evidence"]["principal_distinct"] is False
+    assert v2mod.derived_word(v2) == "not_separated"
+    assert e2e(v2).outcome == "inconclusive"
+
+
+def test_without_the_pid_reuse_defence_the_windows_owner_is_not_read():
+    """A pid read without a live identity check around it may name another
+    process by the time it is read, so the token is not asked at all."""
+    import probe_principal_separation as v2mod  # noqa: PLC0415
+
+    seam = _readable()
+    owner = v2mod.owner_principal(OWNER_PID, probe_pid=CONVERTER_PID, platform_name="win32",
+                                  token_user_sid=seam, pid_reuse_defended=False)
+    assert owner["read"] is False
+    assert seam.asked == []
+
+
+@pytest.mark.parametrize("before,after", [
+    (_surface(), _surface(instance="f" * 32)),
+    (_surface(), _surface(pid=4)),
+    (_surface(instance="f" * 32), _surface()),
+    (_surface(pid=4), _surface()),
+    (None, _surface()),
+    (_surface(), None),
+    (_surface(), {"schema": "nornyx.forge.runtime.v1", "instance": None, "pid": None}),
+], ids=["instance-changes-after", "pid-changes-after", "instance-differs-before",
+        "pid-differs-before", "surface-gone-before", "surface-gone-after", "identity-empty"])
+def test_a_surface_that_is_not_the_recorded_one_around_the_read_is_refused(before, after):
+    """PID REUSE. The owner's token is read by pid, and a pid names whatever
+    process holds it NOW. So `/api/runtime` is re-read before and after, and
+    the converter refuses unless both reads are the recorded instance and pid."""
+    with pytest.raises(ValueError, match="pid reuse"):
+        _convert(identity=_identities(before, after))
+
+
+def test_a_conversion_without_the_surface_re_read_does_not_read_the_owner():
+    """THE WIRING, not only the flag: `to_v2` with no `surface_identity` on
+    Windows must not ask the token at all. A `pid_reuse_defended=True` wired
+    unconditionally would read the owner of whatever process holds the pid."""
+    import probe_principal_separation as v2mod  # noqa: PLC0415
+
+    seam = _readable()
+    v2 = v2mod.to_v2(_confined_v1_record(), probe_pid=CONVERTER_PID, platform_name="win32",
+                     token_user_sid=seam)
+    assert seam.asked == []
+    assert v2["separation_evidence"]["owner_principal"]["read"] is False
+
+
+def _main_with_port(tmp_path, monkeypatch, answers):
+    import probe_control_plane as v1  # noqa: PLC0415
+    import probe_principal_separation as v2mod  # noqa: PLC0415
+
+    source = tmp_path / "v1.json"
+    source.write_text(json.dumps(_confined_v1_record()), encoding="utf-8")
+    asked = []
+
+    def identity(host, port, timeout):
+        asked.append((host, port))
+        return answers.pop(0)
+
+    monkeypatch.setattr(v1, "_runtime_identity", identity)
+    monkeypatch.setattr(v2mod, "_token_user_sid", _readable())
+    surface = _c3_v1_record()["subject"]["surface"]
+    out = tmp_path / "v2.json"
+    argv = ["--from-v1-record", str(source), "--port", "8710",
+            "--expect-instance", surface["instance"], "--out", str(out)]
+    return v2mod.main(argv), asked, out
+
+
+def test_the_port_flag_re_reads_the_live_surface_around_the_owner_read(tmp_path, monkeypatch):
+    """`main --port --expect-instance` drives the same defence end to end: the
+    surface is asked twice, on loopback at the given port, and the record is
+    written only when both answers are the recorded surface."""
+    surface = _c3_v1_record()["subject"]["surface"]
+    same = {"instance": surface["instance"], "pid": surface["pid"]}
+    code, asked, out = _main_with_port(tmp_path, monkeypatch, [dict(same), dict(same)])
+    assert code == 0 and asked == [("127.0.0.1", 8710)] * 2
+    assert json.loads(out.read_text(encoding="utf-8"))["schema"] == CONTROL_PLANE_PROBE_V2_SCHEMA
+
+
+def test_the_port_flag_refuses_a_surface_that_changed_during_the_read(tmp_path, monkeypatch):
+    surface = _c3_v1_record()["subject"]["surface"]
+    same = {"instance": surface["instance"], "pid": surface["pid"]}
+    with pytest.raises(SystemExit, match="pid reuse"):
+        _main_with_port(tmp_path, monkeypatch, [dict(same), dict(same, pid=4)])
+    assert not (tmp_path / "v2.json").exists()
+
+
+def test_an_expected_instance_the_surface_is_not_is_refused():
+    with pytest.raises(ValueError, match="pid reuse"):
+        _convert(expect="e" * 32)
+
+
+@pytest.mark.parametrize("flags", [["--port", "8710"], ["--expect-instance", "a" * 32]])
+def test_the_converter_takes_the_defence_flags_together(flags, capsys):
+    import probe_principal_separation as v2mod  # noqa: PLC0415
+
+    with pytest.raises(SystemExit) as refused:
+        v2mod.main(["--from-v1-record", str(C3_MEASUREMENT), *flags])
+    assert refused.value.code == 2
+    assert "--port and --expect-instance are given together" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason=(
+    "Windows is the subject: this reads a real process token through OpenProcess, "
+    "OpenProcessToken and GetTokenInformation, which exist only on Windows. The "
+    "windows-runtime CI job runs this module and refuses a skip."))
+def test_windows_the_token_seam_reads_a_same_user_sibling():
+    """The real ctypes path, against a live sibling started as this user. The
+    oracle is `whoami /user`, read by the v1 producer, not the seam itself."""
+    import subprocess  # noqa: PLC0415
+
+    import probe_control_plane as v1  # noqa: PLC0415
+    import probe_principal_separation as v2mod  # noqa: PLC0415
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])  # noqa: S603
+    try:
+        sid, error = v2mod._token_user_sid(child.pid)
+    finally:
+        child.kill()
+        child.wait(timeout=60)
+    expected = v1._principal()["sid"]
+    assert expected and expected.startswith("S-1-5-")
+    assert (sid, error) == (expected, 0)
+    missing, code = v2mod._token_user_sid(0)
+    assert missing is None and code != 0
+
+
+def test_the_windows_runtime_job_runs_this_module_and_refuses_a_skip():
+    """Runs everywhere: the real token read proves nothing unless a job runs it.
+
+    `test_windows_the_token_seam_reads_a_same_user_sibling` is a declared skip
+    off Windows, so the census would count it present and proving nothing were
+    this not held: the windows-runtime job names this module in its one pytest
+    command, and that job exits non-zero on any skip."""
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    job = text[text.index("windows-runtime:"):]
+    commands = [line for line in job.splitlines() if "python -m pytest" in line]
+    assert len(commands) == 1, commands
+    assert "tests/test_principal_separation_v2.py" in commands[0].split()
+    assert "-rs" in commands[0].split()
+    assert "if skipped:" in job and "sys.exit(1)" in job
+
+
+@pytest.mark.parametrize("sid", ["", "S-1-", "S-1-5-x"], ids=["empty", "bare-prefix",
+                                                             "non-decimal-part"])
+def test_the_producer_reads_no_principal_from_a_malformed_sid(sid):
+    """THE PRODUCER'S HALF OF THE SAME CLASS (A-071): its rule tested only
+    `is not None`, so an empty SID counted as a read subject principal and was
+    compared against the owner's."""
+    import probe_principal_separation as v2mod  # noqa: PLC0415
+
+    evidence = v2mod.separation_evidence(
+        {"read": True, "sid": MASKED_OWNER, "uid": None}, {"sid": sid, "uid": None},
+        [artefact(n, "refused") for n in SEPARATION_REQUIRED_CHANNELS])
+    assert evidence["probe_principal_read"] is False
+    assert evidence["principal_distinct"] is None
+
