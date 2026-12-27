@@ -1,12 +1,21 @@
 # Nornyx Forge Live Demo
 
+> **Status, December 2026: experimental reference.** The effort to complete
+> Forge as an application builder has stopped, unfinished, and no new features
+> are planned. The code stays public as a working example of Nornyx and as a
+> compatibility check for it, with occasional compatibility, security and
+> reproducibility fixes. The governed build refuses both AI providers it
+> names, because neither meets Forge's own eligibility criterion. Do not use
+> Forge for production work, and do not rely on its checks against a hostile
+> process running as the same user.
+
 **Claude Code is the engineer. Nornyx Forge is the governed transformation and conformance system around it. Nornyx supplies the authority semantics underneath it.**
 
 Nornyx Forge is a public reference implementation for demonstrating three Nornyx value claims:
 
 1. **Software-development governance** — requirements, goals, permissions, tests, repair budgets, evidence, and release gates are explicit and revision-bound.
 2. **Architecture governance** — declared modules and layers, and the architecture evidence set, are checked before acceptance. Interfaces and trust boundaries are DECLARED but not checked: `architecture_governance.nyx` carries `interfaces: []` and empty boundary lists, and `scripts/check_architecture.py` reads only `modules` and `layers`. The previous wording named them as checked.
-3. **Delivery speed** — Repo Scout reuses a suitable foundation, deterministic gates catch defects early, and bounded repair loops reduce uncontrolled re-iteration.
+3. **Delivery speed** — a design aim, not a demonstrated result: nothing in this repository measures faster delivery, and the gates and reviews add time. Repo Scout reuses a suitable foundation, deterministic gates catch defects early, and bounded repair loops reduce uncontrolled re-iteration.
 
 ## Preferred entry point: the Claude Code Skill
 
