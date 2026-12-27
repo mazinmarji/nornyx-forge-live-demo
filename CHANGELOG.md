@@ -2,6 +2,10 @@
 
 ## Unreleased — hardening from adversarial review
 
+- The README now opens with Forge's status: an experimental reference whose
+  completion as an application builder has stopped. It also says that delivery
+  speed is a design aim and not a demonstrated result. No code, check, contract
+  or provider row changes.
 - A combined Codex confinement measurement now has a producer and a loader
   (A-071), and no row moves. `write_probe_from_observation` derives a write
   probe's outcome and `attempt_observed` from what was observed -- the attempt
